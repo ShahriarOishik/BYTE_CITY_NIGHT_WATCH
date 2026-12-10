@@ -610,3 +610,17 @@ def test_an_unterminated_literal_with_many_escapes_is_rejected() -> None:
     text = 'If the memo is "' + '\\"' * 8000 + _HOLD
     with pytest.raises(CompilationFailedError, match="unbalanced quotes"):
         compile_rule_text("R", text)
+
+
+@pytest.mark.parametrize("heading", ["all of these", "all of these are met", "all of these are true"])
+def test_spoken_group_heading_may_say_it_is_met(heading: str) -> None:
+    condition = parse_condition(f"{heading}: the amount is at least 1, and the rail is RTGS")
+    assert condition == CompiledCondition(kind="all", children=[
+        leaf("event.amount", Operator.GTE, 1),
+        leaf("event.rail", Operator.EQ, "RTGS"),
+    ])
+
+
+def test_any_heading_may_say_it_is_met() -> None:
+    condition = parse_condition("any one of these is met: the amount is at least 1, or the rail is RTGS")
+    assert condition.kind == "any" and len(condition.children) == 2

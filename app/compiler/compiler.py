@@ -352,7 +352,11 @@ def parse_condition(text: str) -> CompiledCondition:
         empty = re.fullmatch(r"(all|any)(?: one)? of an empty list of conditions(?: (?:are|is) met)?(?:,? which is (?:always|never) true)?", value)
         if empty:
             return CompiledCondition(kind=empty[1], children=[])
-        heading = re.match(r"(all of these|any one of these|(?:[0-9]+|two|three|four|five|six) things(?: come together)?):", value)
+        heading = re.match(
+            r"(all of these|any one of these|(?:[0-9]+|two|three|four|five|six) things(?: come together)?)"
+            r"(?: (?:are|is) (?:met|true))?:",
+            value,
+        )
         if heading:
             kind = "any" if heading[1].startswith("any") else "all"
             body = value[heading.end():].strip()
