@@ -109,11 +109,13 @@ class CompilerProtocol(Protocol):
         CompilationFailedError
             When a rule's English cannot be turned into an exact rule. The
             caller must answer ``422 {"error": "COMPILATION_FAILED"}`` and
-            keep the previous ruleset in force.
+            keep the previous ruleset in force on update. On initial failure,
+            the gateway installs an empty ruleset with the supplied default.
 
         Notes
         -----
         Pure. Never mutates ``raw`` and never touches session state.
+        The async gateway calls this synchronous compiler in a worker thread.
         Compiling counts towards the 8-second request budget (Rule Language
         1.8), so this must be fast.
         """
@@ -164,14 +166,13 @@ def compile_rule_text(rule_id: str, text: str) -> CompiledRule:
 def required_facts(ruleset: CompiledRuleset) -> frozenset[str]:
     """Every fact name read by the enabled rules of ``ruleset``.
 
-    This is exactly the set of facts the HTTP response must carry
-    (Problem Statement 8.2): the value of every feature and every built-in
-    fact that an enabled rule reads, with ``null`` for a missing value.
+    The evaluator reads this set. The HTTP response carries every feature
+    and built-in fact in it, with ``null`` for a missing value (PS 8.2).
 
     Notes
     -----
-    Pure. Event fields (``event.*``) are *not* part of this set: the
-    response must not echo ``event.*`` fields.
+    Pure. Event fields (``event.*``) are included for evaluation and omitted
+    from the HTTP facts map.
     """
     from app.compiler.compiler import required_facts as _impl
 
@@ -389,7 +390,8 @@ class BankingEngineProtocol(Protocol):
         4. Rule engine -- evaluate the live ruleset.
         5. Hold capacity -- if this hour's capacity is used up, the decision
            becomes ``APPROVE`` with ``HOLD_CAPACITY_EXCEEDED``.
-        6. Freeze -- a matching ``DECLINE`` rule may freeze the account.
+        6. Freeze -- if the final decision is ``DECLINE``, consider every
+           evaluated, matched ``DECLINE`` rule with ``freeze=True``.
         7. Apply and store -- apply the money effect, set ``balance_after``
            and store the response under its ``seq``.
 
@@ -399,8 +401,8 @@ class BankingEngineProtocol(Protocol):
             The money event being processed.
         state:
             The live session state. **This call may mutate it**: it is the
-            only place where balances, holds, freezes and confirmed fraud
-            counterparties change.
+            banking boundary for balance and freeze mutations on money
+            events.
 
         Returns
         -------
@@ -417,6 +419,7 @@ class BankingEngineProtocol(Protocol):
         -----
         The gateway is responsible for storing the returned response under
         its ``seq``; this call applies the money effect and returns the body.
+        The gateway constructs initial account state from the opening balances.
         """
         ...
 
@@ -519,7 +522,8 @@ class GatewayProtocol(Protocol):
         -----
         Only one event may mutate a session at a time; different sessions
         proceed concurrently. A pending request must never block the arrival
-        of a missing sequence number.
+        of a missing sequence number. Identical pending deliveries await
+        the same result, including its original HTTP status.
         """
         ...
 

@@ -99,7 +99,8 @@ committing events to history.** Only `app/gateway/` writes to
 `SessionState.last_seq`.
 
 **The banking engine owns every mutation of balances, holds, freezes and
-verdicts.** Only `app/engine/` writes to `SessionState.accounts`,
+verdicts.** The gateway constructs opening account state from the session config.
+Only `app/engine/` mutates the ledger in `SessionState.accounts`,
 `SessionState.holds`, `SessionState.frozen_accounts`,
 `SessionState.hold_capacity_used` and
 `SessionState.confirmed_fraud_counterparties`.
@@ -140,8 +141,8 @@ A missing fact is **present in the map** with the value `None`. It is never
 absent from the map, and it never raises.
 
 For every operator except `is_missing`, a leaf comparing a missing fact is
-**false**. This includes `neq` and `not_in`: a surrounding "not" does not
-turn that false into true.
+**false**. This includes `neq` and `not_in`. A surrounding `not` turns that false into true, as specified in
+Rule Language 1.4.
 
 ---
 
