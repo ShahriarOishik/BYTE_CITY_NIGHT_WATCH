@@ -302,6 +302,14 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                     freeze=True,
                 ),
                 stop=True,
+                required_facts=frozenset(
+                    {
+                        "f.mins_since_sim_swap",
+                        "counterparty.is_new",
+                        "event.amount",
+                        "f.out_count_10m",
+                    }
+                ),
             ),
             CompiledRule(
                 id="R-ATO-03",
@@ -326,6 +334,7 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                     reason=ReasonCode.ACCOUNT_TAKEOVER,
                 ),
                 stop=False,
+                required_facts=frozenset({"f.failed_logins_45m", "f.mins_since_sim_swap"}),
             ),
         ],
         required_facts=frozenset(

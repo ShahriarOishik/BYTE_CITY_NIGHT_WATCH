@@ -277,4 +277,11 @@ def test_compiled_ruleset_fixture_builds(compiled_ruleset_r2: CompiledRuleset) -
     assert first.when.kind == "all"
     assert [c.kind for c in first.when.children] == ["leaf", "leaf", "any"]
     assert first.when.children[2].children[0].fact == "event.amount"
-    assert "f.failed_logins_45m" in compiled_ruleset_r2.required_facts
+    assert first.required_facts == {
+        "f.mins_since_sim_swap",
+        "counterparty.is_new",
+        "event.amount",
+        "f.out_count_10m",
+    }
+    assert second.required_facts == {"f.failed_logins_45m", "f.mins_since_sim_swap"}
+    assert compiled_ruleset_r2.required_facts == first.required_facts | second.required_facts
