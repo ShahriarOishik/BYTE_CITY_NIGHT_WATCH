@@ -203,7 +203,17 @@ def test_unknown_account_raises() -> None:
 
 
 def test_hold_capacity_and_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _make_state({"A-100": 80000, "A-200": 10000}, hold_capacity=1, ruleset=_hold_ruleset())
+    ruleset = _hold_ruleset()
+    ruleset.rules.append(
+        ruleset.rules[0].model_copy(
+            update={
+                "id": "R-APPROVE",
+                "priority": 1,
+                "then": CompiledOutcome(decision=Decision.APPROVE),
+            }
+        )
+    )
+    state = _make_state({"A-100": 80000, "A-200": 10000}, hold_capacity=1, ruleset=ruleset)
 
     def fake_compute_facts(event: Event, s: SessionState, req: frozenset[str]) -> FactsMap:
         return {"f.risk": True, "event.amount": event.amount}
@@ -214,8 +224,8 @@ def test_hold_capacity_and_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
     ev1 = _make_transfer(seq=2, amount=15000, rail=Rail.INTERNAL, counterparty_id="A-200", hour=23)
     res1 = decide(ev1, state)
     assert res1.body["decision"] == "HOLD"
-    assert res1.body["reason_codes"] == ["ACCOUNT_TAKEOVER"]
-    assert res1.body["matched_rules"] == ["R-HOLD"]
+    assert res1.body["reason_codes"] == ["NONE", "ACCOUNT_TAKEOVER"]
+    assert res1.body["matched_rules"] == ["R-APPROVE", "R-HOLD"]
     assert res1.body["balance_after"] == 65000
     assert res1.body["facts"] == {"f.risk": True}
     # Receiver not credited yet while held
@@ -227,7 +237,8 @@ def test_hold_capacity_and_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
     res2 = decide(ev2, state)
     assert res2.body["decision"] == "APPROVE"
     assert res2.body["reason_codes"] == ["HOLD_CAPACITY_EXCEEDED"]
-    assert res2.body["matched_rules"] == ["R-HOLD"]
+    assert res2.body["matched_rules"] == ["R-APPROVE", "R-HOLD"]
+    assert res2.body["actions"] == []
     assert res2.body["balance_after"] == 60000
     assert state.accounts["A-200"].balance == 15000
 
@@ -296,12 +307,24 @@ def test_fraud_verdict_releases_hold_and_marks_counterparty(
     assert "X-999" in state.confirmed_fraud_counterparties
 
 
-def test_decline_with_freeze_freezes_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _make_state({"A-100": 80000}, ruleset=_decline_freeze_ruleset(freeze=True))
+def test_later_matched_decline_can_freeze_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    ruleset = _decline_freeze_ruleset()
+    ruleset.rules.append(
+        ruleset.rules[0].model_copy(
+            update={
+                "id": "R-EARLY",
+                "priority": 1,
+                "stop": False,
+                "then": CompiledOutcome(decision=Decision.DECLINE, reason=ReasonCode.MULE_ACTIVITY),
+            }
+        )
+    )
+    state = _make_state({"A-100": 80000}, ruleset=ruleset)
     monkeypatch.setattr(banking, "compute_facts", lambda e, s, r: {"f.risk": True})
 
     res = decide(_make_transfer(seq=2, amount=10000), state)
     assert res.body["decision"] == "DECLINE"
+    assert res.body["matched_rules"] == ["R-EARLY", "R-DEC"]
     assert res.body["actions"] == [{"type": "FREEZE", "account_id": "A-100"}]
     assert res.body["balance_after"] == 80000
     assert state.is_frozen("A-100") is True

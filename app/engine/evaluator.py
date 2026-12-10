@@ -22,15 +22,17 @@ from __future__ import annotations
 
 import unicodedata
 
-from app.core.constants import ConditionKind, EVENT_FACT_PREFIX, Operator
+from app.core.constants import ConditionKind, Decision, EVENT_FACT_PREFIX, Operator
 from app.core.models import (
     CompiledCondition,
-    CompiledOutcome,
     CompiledRuleset,
     FactsMap,
     RuleEvaluationResult,
     RuleResult,
 )
+
+# Provisional team policy for multiple matches. See OPEN_QUESTIONS.md Q1–Q3.
+_DECISION_SEVERITY = {Decision.APPROVE: 0, Decision.HOLD: 1, Decision.DECLINE: 2}
 
 
 def _is_number(value: object) -> bool:
@@ -137,7 +139,6 @@ def evaluate_ruleset(
     }
     matched_rules: list[str] = []
     rule_results: list[RuleResult] = []
-    first_outcome: CompiledOutcome | None = None
 
     for rule in ruleset.enabled_rules():
         rule_facts: FactsMap = {
@@ -154,16 +155,20 @@ def evaluate_ruleset(
         )
         if matched:
             matched_rules.append(rule.id)
-            if first_outcome is None:
-                first_outcome = rule.then
             if rule.stop:
                 break
 
-    chosen = first_outcome if first_outcome is not None else ruleset.default
+    outcomes = [rule.outcome for rule in rule_results if rule.outcome is not None]
+    if not outcomes:
+        outcomes = [ruleset.default]
+    decision = max(
+        (outcome.decision for outcome in outcomes), key=_DECISION_SEVERITY.__getitem__
+    )
+    reason_codes = list(dict.fromkeys(outcome.reason for outcome in outcomes))
     result = RuleEvaluationResult(
         matched_rules=matched_rules,
-        decision=chosen.decision,
-        reason_codes=[chosen.reason],
+        decision=decision,
+        reason_codes=reason_codes,
         actions=[],
         facts=public_facts,
         explanation="",

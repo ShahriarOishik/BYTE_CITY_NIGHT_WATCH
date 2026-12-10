@@ -14,116 +14,37 @@ The documents:
 
 ---
 
-## Q1. Multiple matching rules: which decision wins? — **OPEN, most important**
+## Q1. Which decision and reasons win when several rules match? — **PROVISIONALLY RESOLVED**
 
-**What the documents say.**
+The team leader adopted severity order `DECLINE > HOLD > APPROVE`.
+Use the highest severity among the evaluated matches. Collect each reason
+code once, in the order of its first matching rule. Use the ruleset's
+default decision and reason when no rule matches.
 
-PS 8.2: `matched_rules` is "Rule ids in evaluation order. [] if no rule
-matched or rules were not evaluated." Nothing says what the *decision* is
-when several rules match.
-
-RL 1.2 defines `priority`: "Lower is evaluated first. Ties are broken by id
-in ascending code-point order." RL 1.1 defines `stop`: "If this rule
-**matches**, no later rule is evaluated."
-
-RL 1.7 shows the stop words: `stop` is true for "don't check any further
-rules" and false for "keep checking the rest".
-
-**Why it is ambiguous.**
-
-Two readings are possible and they give different answers.
-
-*Reading A — first match wins.* Evaluate in priority order; the first rule
-whose condition is true supplies the decision and its reason. Later rules are still evaluated (to populate `matched_rules`) unless
-a stop flag cuts it short.
-
-*Reading B — last match wins, or a merge.* Every matching rule contributes
-its reason code; the most severe decision wins.
-
-Reading B has a problem: PS 8.3 says the reason codes come "From the
-matched rules, **or one system code** from the pipeline" — the singular
-"one system code" is only about the pipeline, so it does not settle the
-plural case. But RL 1.7 says the outcome is "always said completely, once",
-which argues that each rule carries exactly one outcome, and RL 1.1
-describes the rule's `then` as *the* outcome of *that* rule.
-
-**Night 0 does not settle it.** In Night 0, at seq 6, `R-ATO-02` (priority
-10, stop true) does not match — `f.out_count_10m` is 0 and the amount is
-15000, below 50000 — while `R-ATO-03` (priority 20, stop false) does
-match. Only one rule matches, so the night cannot discriminate between the
-readings. Note also that the priority order here puts the *stopping* rule
-first: had `R-ATO-02` matched, it would have ended the evaluation and
-`R-ATO-03` would never have run.
-
-**Provisional reading: A (first match wins).** The first matching rule in
-evaluation order supplies the decision and reason codes. `matched_rules` lists every rule that was evaluated and matched, in
-evaluation order.
-
-**Why:** it is the reading that makes `priority` and `stop` meaningful as
-written — priority decides which rule is consulted first, and stop decides
-whether the rest are consulted at all. It also matches the pipeline
-language in PS 10.2 step 6, which speaks of "any matched DECLINE rule"
-having a freeze, implying the decision itself comes from elsewhere.
-
-**Still to decide:** whether `reason_codes` may ever contain more than one
-code when several rules match. PS 8.3 says "Order matters", which suggests
-a list can be long, but the pipeline always produces exactly one code.
+Decision severity and reason deduplication are team assumptions. PS 8.2
+specifies that reasons come from matched rules and that their order
+matters. The official documents leave the aggregation policy unspecified,
+and Night 0 has only one matching rule on its evaluated transaction.
 
 ---
 
-## Q2. Does a matching rule with `stop: false` continue, or is the
-decision settled anyway? — **OPEN**
+## Q2. Can later matching rules change the decision? — **PROVISIONALLY RESOLVED**
 
-**What the documents say.**
-
-RL 1.2: `stop` — "If this rule **matches**, no later rule is evaluated. A
-stop rule that does not match has no effect. Always said."
-
-RL 1.7: `stop` true is said as "and don't check any further rules"; false
-is "and keep checking the rest".
-
-**Why it is ambiguous.**
-
-"Keep checking the rest" means later rules *are* evaluated. But it does not
-say whether the later rules can *change* the decision. Two sub-readings:
-
-* The first matching rule settles the decision; later rules only add their
-  ids to `matched_rules` and their reason codes to the list.
-* Later rules can override — e.g. a later DECLINE overrides an earlier
-  APPROVE.
-
-**Provisional reading:** the first matching rule settles the decision;
-later matches are recorded in `matched_rules`. Freeze eligibility follows
-Problem Statement 10.2 step 6 (Q14).
-
-**Still to decide:** whether a later matching rule's reason code joins the
-list.
+The team leader confirmed that a later match can raise the decision
+severity and contribute a reason under Q1. Evaluate enabled rules by
+ascending priority and then ascending rule ID, as specified in RL 1.2.
+Continue until a rule both matches and has `stop=true`. The official HOLD
+capacity override and freeze eligibility still apply after evaluation
+(PS 10.2, Q13–Q14).
 
 ---
 
-## Q3. Which rules appear in `matched_rules` when a stop flag fires? — **OPEN**
+## Q3. Which rules appear in matched_rules when a stop flag fires? — **PROVISIONALLY RESOLVED**
 
-**What the documents say.**
-
-PS 8.2: `matched_rules` is "Rule ids in evaluation order. [] if no rule
-matched or rules were not evaluated."
-
-RL 1.2: a stop rule that matches means "no later rule is evaluated".
-
-**Why it is ambiguous.**
-
-The two readings agree that the stopping rule is in the list and the
-unevaluated rules are not. They differ on a rule that *would* have matched
-had it been evaluated — it is not in the list under either reading, since
-it was not evaluated.
-
-Earlier non-stopping matches can come before a stopping match. The
-unresolved choice of final decision in Q1 does not determine which rules
-were evaluated.
-
-**Provisional reading:** `matched_rules` contains exactly the rules that
-were evaluated *and* matched, in evaluation order. A rule that was never
-evaluated is not in it, whatever it would have matched.
+The team leader confirmed that `matched_rules` contains every evaluated
+match in evaluation order, including the match that stops evaluation.
+An unmatched rule with `stop=true` leaves evaluation running. This follows
+PS 8.2 and RL 1.2.
 
 ---
 
@@ -449,9 +370,9 @@ session table entry before or after validating the `SESSION_START`.
 
 | # | Question                                              | Status       |
 | - | ----------------------------------------------------- | ------------ |
-| 1 | Which decision wins when several rules match?         | **OPEN** — provisional: first match wins |
-| 2 | Can a later matching rule change the decision?        | **OPEN** — provisional: no |
-| 3 | Which rules appear in `matched_rules` after a stop?   | **OPEN** — provisional: evaluated and matched only |
+| 1 | Which decision wins when several rules match?         | provisional — highest severity, unique reasons in order |
+| 2 | Can a later matching rule change the decision?        | provisional — a later match can raise severity |
+| 3 | Which rules appear in `matched_rules` after a stop?   | provisional — all evaluated matches, including the stop match |
 | 4 | Which HOLDs consume analyst capacity?                 | answered     |
 | 5 | Is `account.balance` pre- or post-event?              | answered     |
 | 6 | Which events count as outgoing payments?              | answered     |
@@ -467,11 +388,6 @@ session table entry before or after validating the `SESSION_START`.
 | 16 | Which events are "money events"?                      | answered     |
 | 17 | Does `SESSION_START` create the session?              | answered     |
 | 18 | Events before `SESSION_START`?                        | **OPEN** — provisional: 400 |
-
-**Q1, Q2 and Q3 are the ones that matter most.** They are the "multiple
-matching rule aggregation" the task brief calls out, and they affect every
-night on which two rules match the same event. If the hidden nights score
-badly on `matched_rules` or on the decision, revisit these three first.
 
 ## Phase 1 gateway contract corrections
 
@@ -522,8 +438,8 @@ contract now states how to use the existing per-rule results or matched
 IDs for eligibility.
 
 **What I think should change:** Member 4 should apply Q14 and support a
-compiled ruleset with zero rules. The provisional and unresolved decision
-and reason aggregation in Q1–Q3 needs team review.
+compiled ruleset with zero rules. The team leader's provisional
+aggregation policy is recorded in Q1–Q3.
 
 **Contract problem: internal rule facts and the missing-value negation**
 

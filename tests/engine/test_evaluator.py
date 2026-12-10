@@ -165,7 +165,7 @@ def test_evaluate_ruleset_priority_tie_break_stop_and_event_stripping() -> None:
         priority=20,
         enabled=True,
         when=_leaf("event.amount", Operator.GTE, 100),
-        then=CompiledOutcome(decision=Decision.DECLINE, reason=ReasonCode.CARD_TESTING),
+        then=CompiledOutcome(decision=Decision.APPROVE, reason=ReasonCode.ACCOUNT_TAKEOVER),
         stop=True,
         required_facts=frozenset({"event.amount"}),
     )
@@ -179,12 +179,14 @@ def test_evaluate_ruleset_priority_tie_break_stop_and_event_stripping() -> None:
     result = evaluate_ruleset(ruleset, {"f.x": 1, "event.amount": 500})
     # R-A comes before R-B on tie-break, R-C runs after R-B because stop=False
     assert result.matched_rules == ["R-A", "R-B", "R-C"]
-    # First match wins
-    assert result.decision == Decision.HOLD
-    assert result.reason_codes == [ReasonCode.ACCOUNT_TAKEOVER]
+    assert [rule.rule_id for rule in result.rule_results] == ["R-A", "R-B", "R-C"]
+    assert result.decision == Decision.DECLINE
+    assert result.reason_codes == [ReasonCode.ACCOUNT_TAKEOVER, ReasonCode.MULE_ACTIVITY]
     # event.* must never be echoed in result.facts
     assert result.facts == {"f.x": 1}
-    assert "HOLD by R-A, R-B, R-C (ACCOUNT_TAKEOVER); facts: f.x=1." == result.explanation
+    assert result.explanation == (
+        "DECLINE by R-A, R-B, R-C (ACCOUNT_TAKEOVER, MULE_ACTIVITY); facts: f.x=1."
+    )
 
 
 def test_evaluate_ruleset_stop_halts_later_rules_and_default_when_none_match() -> None:
@@ -205,24 +207,32 @@ def test_evaluate_ruleset_stop_halts_later_rules_and_default_when_none_match() -
         id="R-2",
         priority=10,
         enabled=True,
-        when=_leaf("f.flag", Operator.EQ, True),
+        when=_leaf("f.later", Operator.EQ, True),
         then=CompiledOutcome(decision=Decision.HOLD, reason=ReasonCode.MULE_ACTIVITY),
         stop=False,
-        required_facts=frozenset({"f.flag"}),
+        required_facts=frozenset({"f.later"}),
     )
     ruleset = CompiledRuleset(
         version="R-1",
-        default=CompiledOutcome(decision=Decision.APPROVE, reason=ReasonCode.NONE),
+        default=CompiledOutcome(decision=Decision.HOLD, reason=ReasonCode.CARD_TESTING),
         rules=[r_stop, r_later],
-        required_facts=frozenset({"f.flag"}),
+        required_facts=frozenset({"f.flag", "f.later"}),
     )
 
-    matched = evaluate_ruleset(ruleset, {"f.flag": True})
+    matched = evaluate_ruleset(ruleset, {"f.flag": True, "f.later": True})
     assert matched.matched_rules == ["R-1"]
+    assert [rule.rule_id for rule in matched.rule_results] == ["R-1"]
     assert matched.decision == Decision.DECLINE
+    assert matched.facts == {"f.flag": True, "f.later": True}
 
-    no_match = evaluate_ruleset(ruleset, {"f.flag": False})
+    continued = evaluate_ruleset(ruleset, {"f.flag": False, "f.later": True})
+    assert continued.matched_rules == ["R-2"]
+    assert continued.reason_codes == [ReasonCode.MULE_ACTIVITY]
+
+    no_match = evaluate_ruleset(ruleset, {"f.flag": False, "f.later": None})
     assert no_match.matched_rules == []
-    assert no_match.decision == Decision.APPROVE
-    assert no_match.reason_codes == [ReasonCode.NONE]
-    assert build_explanation(no_match) == "APPROVE by default (NONE); facts: f.flag=false."
+    assert no_match.decision == Decision.HOLD
+    assert no_match.reason_codes == [ReasonCode.CARD_TESTING]
+    assert build_explanation(no_match) == (
+        "HOLD by default (CARD_TESTING); facts: f.flag=false, f.later=null."
+    )
