@@ -1,42 +1,27 @@
-# Team GitHub Workflow
+# Night Watch — Team GitHub Workflow
 
-This repository is the shared Night Watch implementation. The repository's
-`AGENTS.md` and `docs/TEAM_RULES.md` are authoritative for ownership and
-branching. This file gives the practical workflow for people and coding
-agents.
+Use one GitHub repository, four feature branches, and `main` as the integration branch.
 
-## Ownership
+**Repository:** https://github.com/ShahriarOishik/BYTE_CITY_NIGHT_WATCH
 
-| Member | Branch | Implementation | Tests |
-| --- | --- | --- | --- |
-| Member 1 | `feature/gateway` | `app/gateway/`, `app/main.py` | `tests/gateway/` |
-| Member 2 | `feature/compiler` | `app/compiler/` | `tests/compiler/` |
-| Member 3 | `feature/features` | `app/features/` | `tests/features/` |
-| Member 4 | `feature/engine` | `app/engine/` | `tests/engine/` |
+Share this guide and [`MEMBER_TASK.md`](MEMBER_TASK.md) with every teammate and coding agent. Use **role and branch name** to identify assignments; the teammate numbers in `MEMBER_TASK.md` are inconsistent.
 
-The team leader owns `app/core/`, integration tests, documentation, and
-project configuration. Do not edit another member's implementation or test
-directory. Contract changes require explicit team-leader approval and updates
-to both `app/core/contracts.py` and `docs/CONTRACTS.md`.
+## 1. Branches and ownership
 
-## Before Coding
+| Role | Branch | Owned scope |
+| --- | --- | --- |
+| Gateway / integration lead | `feature/gateway` | API, validation, sequencing, session handling, integration tests, CI, and deployment. Confirm exact paths in the scaffold. |
+| Natural-language rule compiler (Teammate 1) | `feature/compiler` | `app/compiler/`, `tests/compiler/` |
+| Facts and historical features | `feature/features` | `app/features/`, `tests/features/` |
+| Rule evaluator and banking engine | `feature/engine` | `app/engine/`, `tests/engine/` |
 
-Read these files in order:
+The gateway lead initializes the repo once, invites teammates, and lands the starter scaffold on `main`. The scaffold includes module stubs, a test command, and `docs/contracts.md`. Agree on what each module accepts and returns, who owns mutable state, and how compilation failures move through the system. Record unresolved spec questions there so agents don't implement competing assumptions.
 
-1. `AGENTS.md`
-2. `docs/specifications/`
-3. `docs/CONTRACTS.md`
-4. `docs/TEAM_RULES.md`
-5. `docs/ARCHITECTURE.md`
-6. `docs/OPEN_QUESTIONS.md`
+The lead opens one GitHub issue per role with owned paths, dependencies, and acceptance tests. If another module isn't ready, use a stub in your tests based on the shared contract. If the contract needs to change, raise it in the issue and agree with affected owners before editing shared code.
 
-The official PDFs are the source of truth. Never hardcode Night 0 answers.
-Use the existing shared models and function signatures. If a contract does
-not fit, report the problem instead of changing it independently.
+## 2. Clone, branch, and sync
 
-## Clone and Branch
-
-Clone the repository and create your assigned branch from `main`:
+Clone the shared repo once. In the commands below, replace the URL and folder name with the team's values. The compiler branch is the example; other members substitute theirs.
 
 ```bash
 git clone https://github.com/ShahriarOishik/BYTE_CITY_NIGHT_WATCH.git
@@ -45,88 +30,49 @@ git fetch origin
 git switch -c feature/compiler origin/main
 ```
 
-Replace `feature/compiler` with your assigned branch. If the branch already
-exists remotely, use:
+If your branch already exists on GitHub, use `git switch --track origin/feature/compiler` instead of creating it. If it already exists locally, use `git switch feature/compiler`.
 
-```bash
-git switch --track origin/feature/compiler
-```
-
-Never work directly on `main` and never branch from another member's branch.
-
-## Daily Sync
-
-Start with a clean worktree and sync with the latest `main`:
+At the start of a work session, after a teammate merges a dependency, and before asking for PR review, sync your feature branch with `main`. Start with a clean working tree:
 
 ```bash
 git status --short --branch
+git fetch origin
+git merge origin/main
 ```
 
-Resolve conflicts only in files you own. If a conflict involves `app/core/`,
-another member's module, or a shared contract, stop and coordinate with the
-owner and team leader. Do not force-push a branch that teammates have pulled.
+Use merges for shared feature branches so nobody has to rewrite published history. If the merge conflicts, run `git status`, coordinate with the owner of any shared file, and resolve each conflict deliberately. Stage the resolved files and run the tests before `git merge --continue`. If you're unsure, use `git merge --abort` and ask the owner. Never force-push to resolve a conflict.
 
-## Agent Instructions
+## 3. Test, commit, and open a PR
 
-Give your coding agent a narrow issue and this brief:
-
-> Work on the assigned issue and branch. Read `AGENTS.md`, `docs/CONTRACTS.md`,
-> `docs/TEAM_RULES.md`, `docs/TEAM_GITHUB_WORKFLOW.md`, the official
-> specification, and the owned module before editing. Edit only the assigned
-> implementation and test directories. Use existing contracts and models.
-> Do not hardcode Night 0 or change another member's files. Add focused tests,
-> run them, run `git diff --check`, and report changed files, test results,
-> assumptions, and blockers. Do not commit, push, merge, or deploy unless the
-> teammate explicitly asks.
-
-Agents must preserve existing teammate changes, avoid broad refactors, and
-report contract problems in the PR description and `docs/OPEN_QUESTIONS.md`
-through the team leader.
-
-## Test and Commit
-
-Run the owned tests and then the complete suite before opening a PR:
+Keep commits small and descriptive, and stage only your intended files. Example for the compiler role:
 
 ```bash
-pytest tests/compiler
-pytest
+python -m pytest tests/compiler
+git diff --check
+git add app/compiler/ tests/compiler/
+git diff --cached
+git commit -m "Implement English rule compilation"
+git push -u origin feature/compiler
 ```
 
-Use small, working commits with a reason-focused message:
+Use `git push` for later updates. Open a draft PR early with **base `main`** and your **feature branch as the head**. Include:
 
-```bash
-```
+- The linked issue, what changed, and any contract changes or dependencies.
+- The tests you ran and their results; call out any test you couldn't run.
+- Any assumptions still awaiting clarification and who needs to review them.
 
-Never commit `.env`, credentials, API keys, or generated secrets.
+Before marking the PR ready, run `python -m pytest` from the repo root (or the scaffold's documented test command). GitHub Actions should run the same suite on PRs; mock model/provider calls in CI so tests do not depend on live keys or network access. Keep `.env` files, API keys, and deployment credentials out of Git.
 
-## Pull Requests and Merge Order
+Ask one teammate to review, preferably an owner who calls or is called by your module. The gateway lead squash-merges reviewed PRs once CI passes and interface concerns are resolved. Only merge through a PR; keep `main` deployable. Use the issue or PR to post your branch, latest test result, and any blocker so teammates can pick up changes quickly.
 
-Open a PR from the feature branch into `main`. Include the issue, files
-changed, tests run, contract dependencies, assumptions, and unresolved
-questions. At least one teammate reviews it. The team leader merges it; the
-author does not merge their own PR.
+## 4. Copy this brief into your coding agent
 
-Merge dependencies in this order:
+> Implement GitHub issue **#ISSUE** on branch **BRANCH**. First read `TEAM_GITHUB_WORKFLOW.md`, your role in `MEMBER_TASK.md`, `docs/contracts.md`, and the relevant official spec. Verify the current branch and inspect existing changes. Edit only paths owned by this issue and preserve teammate edits. Use contract-based stubs or mocks when another module is unfinished. Flag required cross-module changes or unclear behavior in your report rather than changing other modules or guessing. Add tests for the acceptance criteria, run the relevant tests, and report files changed, test results, and blockers. Leave commits, pushes, PR merges, and deployments to the teammate unless explicitly requested.
 
-```text
-core -> features -> compiler -> engine -> gateway
-```
+## 5. Integration and submission checklist
 
-Before merging, rebase the feature branch onto current `main` and run the
-whole suite. Never merge a red branch. Keep `main` deployable after every
-merge.
-
-## Integration and Release
-
-- Run the end-to-end Night 0 replay without copying its expected answers.
-- Test duplicates, payload mismatches, out-of-order events, missing and late
-  sequence numbers, simultaneous sessions, and concurrent debits.
-- Confirm `/health` returns HTTP 200 with `{"status":"ok"}`.
-- Confirm `/decide` responds within the 8-second limit.
-- Run the deployed smoke test against the public HTTPS URL.
-- Record the final deployed commit SHA before submission.
-- Submit the service URL, accessible repository, and explanation video before
-  the deadline.
-
-The service must remain available for the complete evaluation window. Use one
-Uvicorn worker because session state is held in process memory.
+- [ ] Gateway lead deploys a working HTTPS `/health` early and keeps a known-good `main` deployable.
+- [ ] Module owners verify their contracts together on `main`; the integration suite replays Night 0 over HTTP, sending seq 4 then seq 3 without awaiting seq 4 first.
+- [ ] Test duplicates, missing/late events, simultaneous nights, and a burst of debits. Verify `/decide` stays under the 8-second grader limit.
+- [ ] Deploy the tested commit. Smoke-test both endpoints at the **public HTTPS URL** and record the deployed commit SHA.
+- [ ] Submit the HTTPS base URL, accessible GitHub repository, and explanation video before the lock. No commits or redeploys after the lock; keep the service up throughout the 48-hour evaluation window.
