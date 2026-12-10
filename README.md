@@ -66,21 +66,66 @@ docker run --rm -p 8000:8000 night-watch
 
 ### Poridhi deployment
 
-Build the repository Dockerfile from the integrated commit. Route the public
-HTTPS endpoint to container port `8000` and configure `GET /health` as the
-readiness probe. Keep one replica and use an ingress request timeout of at
-least eight seconds. The service requires no credentials to start.
+1. Sign in to the [assigned Poridhi environment](https://ai.poridhi.io/login)
+   and open its lab or VM terminal. Confirm that the environment can stay up
+   until 10 PM Bangladesh time on 12 December 2026.
+2. From that terminal, build and run the verified release.
 
-Before submission, verify `GET /health` and replay Night 0 over HTTPS, including
-the concurrent out-of-order wave. Keep the same instance running throughout
-the evaluation window.
+   ```bash
+   git clone https://github.com/ShahriarOishik/BYTE_CITY_NIGHT_WATCH.git
+   cd BYTE_CITY_NIGHT_WATCH
+   git switch --detach 20177850b2cf00a0571babce2b38b340332960f7
+   docker build -t night-watch:2017785 .
+   docker run -d --name night-watch --restart unless-stopped -p 8000:8000 night-watch:2017785
+   curl -fsS http://127.0.0.1:8000/health
+   ```
 
-## Tests
+3. Use the platform's public HTTPS routing to forward traffic to port
+   `8000`. Use `GET /health` for readiness and an ingress timeout of at least
+   eight seconds. Keep one replica and disable automatic builds and deploys.
+   Confirm that the environment stays awake throughout evaluation.
+4. Copy the public HTTPS base URL and run the live replay below. Pin the
+   verified release for the submission deadline at 10 PM Bangladesh time
+   on 10 December 2026.
+
+The runtime needs no environment variables, API keys, or provider account.
+Rule compilation uses a local, deterministic English parser. The validated
+local load test used one CPU and 256 MiB of container memory. Hosting usage
+and plan duration need confirmation in the assigned Poridhi account.
+
+## Tests and live verification
 
 ```bash
-pytest              # the whole suite
-pytest tests/engine # one module's tests
+python -m pytest
 ```
+
+The live replay checks readiness, HTTP statuses and all graded fields. It
+sends Night 0 seq 4 before seq 3 and logs the latency of every delivery.
+
+```bash
+NIGHT_WATCH_BASE_URL=https://your-assigned-host python -m pytest \
+    tests/integration/test_night_0.py -o log_cli=true --log-cli-level=INFO
+```
+
+Release `2017785` passed 300 tests. An HTTP run against its production image
+passed Night 0 and two concurrent 30-request debit bursts. Peak burst
+latency was 0.297 s. The intentional missing-sequence wait took 1.544 s.
+A three-rule English update completed in 0.110 s during that run. These
+are local measurements.
+
+## Assumptions and credits
+
+- Each process keeps its sessions in memory. Restarts lose active sessions
+  and their cached replies.
+- Rule severity and reason deduplication are team assumptions. The parser
+  has representative English coverage and untested paraphrases can fail.
+  See [Open Questions](docs/OPEN_QUESTIONS.md) and the
+  [compiler handoff](app/compiler/HANDOFF.md).
+- The Night Watch team developed the service with assistance from OpenAI
+  Codex and Anthropic Claude Opus 5.5. The runtime calls no AI model.
+- Runtime dependencies include Python, FastAPI, Uvicorn, and Pydantic.
+  HTTPX, pytest, and pytest-asyncio support verification. The organisers
+  supplied the problem statement, rule language, and Night 0 fixture.
 
 ## Before you write any code
 
