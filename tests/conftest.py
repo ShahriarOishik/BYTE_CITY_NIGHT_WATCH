@@ -24,6 +24,7 @@ import pytest
 
 from app.core.models import (
     AccountState,
+    CompiledCondition,
     CompiledOutcome,
     CompiledRule,
     CompiledRuleset,
@@ -35,6 +36,23 @@ from app.core.constants import Decision, EventType, Operator, ReasonCode
 
 #: Where the official documents live.
 SPEC_DIR = Path(__file__).resolve().parent.parent / "docs" / "specifications"
+
+
+def condition(spec: dict[str, Any]) -> CompiledCondition:
+    """Build a :class:`CompiledCondition` from Rule Language 1.1 notation.
+
+    ``{"fact": f, "op": o, "value": v}`` is a leaf; ``{"all": [...]}``,
+    ``{"any": [...]}`` and ``{"not": c}`` are groups, nested to any depth.
+    """
+    if "all" in spec:
+        return CompiledCondition(kind="all", children=[condition(c) for c in spec["all"]])
+    if "any" in spec:
+        return CompiledCondition(kind="any", children=[condition(c) for c in spec["any"]])
+    if "not" in spec:
+        return CompiledCondition(kind="not", children=[condition(spec["not"])])
+    return CompiledCondition(
+        kind="leaf", fact=spec["fact"], op=spec["op"], value=spec.get("value")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +268,7 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                 id="R-ATO-02",
                 priority=10,
                 enabled=True,
-                when={
+                when=condition({
                     "all": [
                         {
                             "fact": "f.mins_since_sim_swap",
@@ -277,7 +295,7 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                             ],
                         },
                     ],
-                },
+                }),
                 then=CompiledOutcome(
                     decision=Decision.DECLINE,
                     reason=ReasonCode.ACCOUNT_TAKEOVER,
@@ -289,7 +307,7 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                 id="R-ATO-03",
                 priority=20,
                 enabled=True,
-                when={
+                when=condition({
                     "all": [
                         {
                             "fact": "f.failed_logins_45m",
@@ -302,7 +320,7 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                             "value": 60,
                         },
                     ],
-                },
+                }),
                 then=CompiledOutcome(
                     decision=Decision.HOLD,
                     reason=ReasonCode.ACCOUNT_TAKEOVER,
@@ -310,6 +328,15 @@ def compiled_ruleset_r2() -> CompiledRuleset:
                 stop=False,
             ),
         ],
+        required_facts=frozenset(
+            {
+                "f.mins_since_sim_swap",
+                "counterparty.is_new",
+                "event.amount",
+                "f.out_count_10m",
+                "f.failed_logins_45m",
+            }
+        ),
     )
 
 

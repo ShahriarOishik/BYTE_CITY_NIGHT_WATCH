@@ -264,3 +264,17 @@ def test_decide_rejects_a_non_object_body() -> None:
     response = client.post("/decide", json=["a", "list"])
     assert response.status_code == 400
     assert response.json() == {"error": "MALFORMED_JSON"}
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures
+# ---------------------------------------------------------------------------
+
+def test_compiled_ruleset_fixture_builds(compiled_ruleset_r2: CompiledRuleset) -> None:
+    """The reference compilation of R-2 (Rule Language 1.7) is a valid model."""
+    first, second = compiled_ruleset_r2.enabled_rules()
+    assert (first.id, second.id) == ("R-ATO-02", "R-ATO-03")
+    assert first.when.kind == "all"
+    assert [c.kind for c in first.when.children] == ["leaf", "leaf", "any"]
+    assert first.when.children[2].children[0].fact == "event.amount"
+    assert "f.failed_logins_45m" in compiled_ruleset_r2.required_facts
