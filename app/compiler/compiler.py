@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
 from functools import cache, lru_cache
 from typing import Any
@@ -61,7 +62,26 @@ def _failure(message: str, rule_id: str | None = None) -> CompilationFailedError
     return CompilationFailedError(message, rule_id=rule_id, details=[message])
 
 
+def _quotes_balanced(text: str) -> bool:
+    """One pass over the text, reading quotes the way _QUOTED does.
+
+    An unterminated literal is rejected here in linear time; _QUOTED alone
+    would rescan the rest of the text from every quote mark.
+    """
+    inside = escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif inside and char == "\\":
+            escaped = True
+        elif char == '"':
+            inside = not inside
+    return not inside
+
+
 def _normalize(text: str) -> str:
+    if not _quotes_balanced(text):
+        raise _failure("unbalanced quotes")
     parts: list[str] = []
     start = 0
     for quoted in _QUOTED.finditer(text):
@@ -154,6 +174,12 @@ def _comparison(text: str) -> tuple[Operator, Any] | None:
     return None
 
 
+_GROUP_IN_SUBJECT = re.compile(
+    r"(?:[,;]|\b(?:and|or)\b)\s*(?:both|either|it is not the case that|all of these|"
+    r"any one of these|(?:[0-9]+|two|three|four|five|six) things)\b"
+)
+
+
 def _leaf(text: str) -> CompiledCondition:
     implied = implied_leaf(text)
     if implied is not None:
@@ -162,7 +188,10 @@ def _leaf(text: str) -> CompiledCondition:
     text = verbal_comparison(text)
     subject_view = _mask(text, groups=True)
     error = _failure("expected a complete comparison or a documented condition")
+    group = _GROUP_IN_SUBJECT.search(subject_view)
     for predicate in _PREDICATE.finditer(subject_view):
+        if group is not None and group.end() <= predicate.start():
+            break  # No fact is named with a group in it; later subjects only grow.
         subject = text[:predicate.start()].strip()
         if not subject or '"' in subject:
             continue
@@ -233,7 +262,7 @@ def _joins_conditions(view: str) -> bool:
     conditions, so the subject is not taken as a single fact.
     """
     view = _TYPE_LIST.sub(lambda match: " " * len(match[0]), view)
-    return next(_separators(view), None) is not None
+    return next(_find_separators(view), None) is not None
 
 
 # A list element on its own (a masked literal, number, true, false or null)
@@ -251,13 +280,50 @@ def _separator_list(view: str) -> tuple[tuple[int, int, str], ...]:
 
 
 def _find_separators(view: str) -> Iterator[tuple[int, int, str]]:
+    lists = [match.start() for match in _LIST_PHRASE.finditer(view)]
     for match in _CONNECTORS.finditer(view):
         token = match[0]
         if token == "or" and re.match(r" (?:more|less|null)\b", view[match.end():]):
             continue
         if _LIST_ITEM_AHEAD.match(view, match.end()):
             continue
+        opened = bisect_left(lists, match.start())
+        if opened and _continues_list(view, lists[opened - 1], match.start(), match.end()):
+            continue
         yield match.start(), match.end(), token
+
+
+_LIST_PHRASE = re.compile(r"\bis (?:one|none) of\b")
+_SUBJECT_START = re.compile(r"(?:[,;:(]|\b(?:and|or|that|both|either)\b)\s*")
+
+
+def _continues_list(view: str, opened: int, left: int, right: int) -> bool:
+    """Whether the item after a connector is one more value of an open list.
+
+    In "the age band is one of these: aged 26 to 35, aged 60 or more", the
+    last item reads like a whole condition on its own, but it is a value of
+    the same fact as the list, so the list keeps it, also inside not, both,
+    either and spoken groups. An item on another fact ("the amount is one of
+    1, 2, and aged 60 or more") still starts a new condition.
+    """
+    end = len(view)
+    for following in _CONNECTORS.finditer(view, right):
+        if not (following[0] == "or" and re.match(r" (?:more|less|null)\b", view[following.end():])):
+            end = following.start()
+            break
+    implied = implied_leaf(view[right:end].strip())
+    if implied is None:
+        return False
+    phrase = _LIST_PHRASE.match(view, opened)
+    if phrase is None or _PREDICATE.search(view, phrase.end(), left):
+        return False
+    head = view[:phrase.start()]
+    starts = [0, *(match.end() for match in _SUBJECT_START.finditer(head))]
+    for start in reversed(starts):
+        fact = fact_for(head[start:].strip())
+        if not fact.startswith("unknown."):
+            return fact == implied[0]
+    return False
 
 
 def parse_condition(text: str) -> CompiledCondition:
@@ -355,6 +421,9 @@ def parse_condition(text: str) -> CompiledCondition:
             else:
                 if all(child.is_leaf for child in children):
                     return tuple(children)
+            greedy = shortest_heads(value, separators, depth)
+            if greedy is not None:
+                return greedy
         for left, right in separators:
             try:
                 head = parse(value[:left], depth, False)
@@ -362,6 +431,34 @@ def parse_condition(text: str) -> CompiledCondition:
             except CompilationFailedError:
                 continue
         raise error
+
+    def shortest_heads(
+        value: str, separators: list[tuple[int, int]], depth: int
+    ) -> tuple[CompiledCondition, ...] | None:
+        """Split a list into its conditions, each the shortest piece that parses.
+
+        This is the same choice the backtracking search makes first (the
+        shortest head that parses), made once per child instead of once per
+        suffix, so long lists of groups stay linear. A counted group ("two
+        things: ...") only parses with its declared number of conditions, so
+        it extends until it holds exactly that many. Returns None when some
+        piece never parses; the caller then searches as before.
+        """
+        starts = [0, *(right for _, right in separators)]
+        ends = [*(left for left, _ in separators), len(value)]
+        children: list[CompiledCondition] = []
+        i = 0
+        while i < len(starts):
+            for j in range(i, len(ends)):
+                try:
+                    children.append(parse(value[starts[i]:ends[j]], depth, False))
+                except CompilationFailedError:
+                    continue
+                i = j + 1
+                break
+            else:
+                return None
+        return tuple(children)
 
     value = _normalize(text)
     value = re.sub(r"^(?:if|when)\s+", "", value)

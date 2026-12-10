@@ -560,3 +560,53 @@ def test_many_counted_groups_with_either_lists_and_negation_compile() -> None:
         ]),
     ])
     assert rule.when == CompiledCondition(kind="all", children=[expected_group] * 20)
+
+
+_AGE_LIST = "the customer's age band is one of these: aged 26 to 35, aged 60 or more"
+_NOT_AGES = CompiledCondition(kind="not", children=[
+    leaf("event.customer.age_band", Operator.IN, ["26-35", "60+"]),
+])
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (f"it is not the case that {_AGE_LIST}", _NOT_AGES),
+    (f"all of these: it is not the case that {_AGE_LIST}, the amount is at least 5",
+     CompiledCondition(kind="all", children=[_NOT_AGES, leaf("event.amount", Operator.GTE, 5)])),
+    (f"both {_AGE_LIST} and the amount is at least 5",
+     CompiledCondition(kind="all", children=[
+         leaf("event.customer.age_band", Operator.IN, ["26-35", "60+"]),
+         leaf("event.amount", Operator.GTE, 5),
+     ])),
+])
+def test_a_group_keeps_the_last_value_of_its_list(text: str, expected: CompiledCondition) -> None:
+    assert parse_condition(text) == expected
+
+
+@pytest.mark.parametrize(("heading", "join", "kind", "group"), [
+    ("all of these", "and", "all", "both the amount is at least 5 and the rail is RTGS"),
+    ("any one of these", "or", "any", "either the amount is at least 5 or the rail is RTGS"),
+])
+def test_long_lists_of_groups_compile(heading: str, join: str, kind: str, group: str) -> None:
+    body = ", ".join([group] * 59) + f", {join} " + group
+    condition = parse_condition(f"{heading}: {body}")
+    assert condition.kind == kind
+    assert len(condition.children) == 60
+    assert {child.kind for child in condition.children} == {kind}
+
+
+def test_forty_mixed_counted_groups_compile() -> None:
+    group = (
+        'two things: either the amount is at least 5 or the amount is less than 2, '
+        'and it is not the case that the rail is one of these: "RTGS", "NPSB"'
+    )
+    condition = parse_condition("40 things come together: " + ", ".join([group] * 40))
+    assert len(condition.children) == 40
+    assert condition.children[39].children[1] == CompiledCondition(kind="not", children=[
+        leaf("event.rail", Operator.IN, ["RTGS", "NPSB"]),
+    ])
+
+
+def test_an_unterminated_literal_with_many_escapes_is_rejected() -> None:
+    text = 'If the memo is "' + '\\"' * 8000 + _HOLD
+    with pytest.raises(CompilationFailedError, match="unbalanced quotes"):
+        compile_rule_text("R", text)
