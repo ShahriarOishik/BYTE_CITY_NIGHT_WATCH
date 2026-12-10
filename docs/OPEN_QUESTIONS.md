@@ -34,8 +34,7 @@ rules" and false for "keep checking the rest".
 Two readings are possible and they give different answers.
 
 *Reading A — first match wins.* Evaluate in priority order; the first rule
-whose condition is true supplies the decision, its reason and its freeze
-flag. Later rules are still evaluated (to populate `matched_rules`) unless
+whose condition is true supplies the decision and its reason. Later rules are still evaluated (to populate `matched_rules`) unless
 a stop flag cuts it short.
 
 *Reading B — last match wins, or a merge.* Every matching rule contributes
@@ -56,9 +55,8 @@ readings. Note also that the priority order here puts the *stopping* rule
 first: had `R-ATO-02` matched, it would have ended the evaluation and
 `R-ATO-03` would never have run.
 
-**Provisional reading: A (first match wins).** The decision, the reason
-codes and the freeze flag come from the first matching rule in evaluation
-order. `matched_rules` lists every rule that was evaluated and matched, in
+**Provisional reading: A (first match wins).** The first matching rule in
+evaluation order supplies the decision and reason codes. `matched_rules` lists every rule that was evaluated and matched, in
 evaluation order.
 
 **Why:** it is the reading that makes `priority` and `stop` meaningful as
@@ -94,10 +92,9 @@ say whether the later rules can *change* the decision. Two sub-readings:
 * Later rules can override — e.g. a later DECLINE overrides an earlier
   APPROVE.
 
-**Provisional reading:** the first matching rule settles the decision and
-the freeze flag; later matching rules contribute only their ids to
-`matched_rules` and (if Q1 resolves to a single code) nothing else. This
-is consistent with Q1 reading A.
+**Provisional reading:** the first matching rule settles the decision;
+later matches are recorded in `matched_rules`. Freeze eligibility follows
+Problem Statement 10.2 step 6 (Q14).
 
 **Still to decide:** whether a later matching rule's reason code joins the
 list.
@@ -120,11 +117,9 @@ unevaluated rules are not. They differ on a rule that *would* have matched
 had it been evaluated — it is not in the list under either reading, since
 it was not evaluated.
 
-The remaining question is narrower and matters for the "keep checking the
-rest" rules: does `matched_rules` contain **every** rule that matched, or
-only the ones before the stop? Under reading A the stopping rule is the
-first match, so the list is short either way. Under a reading where
-several rules match before a stop, the list contains all of them.
+Earlier non-stopping matches can come before a stopping match. The
+unresolved choice of final decision in Q1 does not determine which rules
+were evaluated.
 
 **Provisional reading:** `matched_rules` contains exactly the rules that
 were evaluated *and* matched, in evaluation order. A rule that was never
@@ -357,7 +352,7 @@ still say which rule wanted to hold.
 
 ---
 
-## Q14. Is the `DECLINE` + freeze action emitted when a rule matches but a later step overrides? — **OPEN**
+## Q14. Which matches can trigger a freeze? — **ANSWERED**
 
 **What the documents say.**
 
@@ -365,14 +360,10 @@ PS 10.2 step 6: "The final decision is DECLINE and any matched DECLINE rule
 has `freeze: true`: actions = [{"type": "FREEZE", "account_id":
 "<account_id>"}] and the account is frozen."
 
-**Reading.** The freeze only happens when the *final* decision is DECLINE.
-So a DECLINE that is overridden (there is no such override in the current
-pipeline, but Q1's reading B would introduce one) would not freeze.
-
-More concretely: if the final decision is HOLD or APPROVE, no freeze action
-is emitted, even if a matching DECLINE rule with `freeze: true` was
-evaluated and recorded in `matched_rules`. Under reading A of Q1, a
-matching DECLINE rule *is* the final decision, so this case does not arise.
+**Reading.** When the final decision is DECLINE, any evaluated and matched
+DECLINE rule requesting a freeze is sufficient. The evaluator and banking
+engine already share `rule_results` and `matched_rules` for this check.
+Q1 and Q2 still govern the separate choice of decision and reasons.
 
 ---
 
@@ -471,7 +462,7 @@ session table entry before or after validating the `SESSION_START`.
 | 11 | Explanation on non-money events?                      | answered     |
 | 12 | Ruleset selection: seq order or arrival order?        | **OPEN** — provisional: seq order |
 | 13 | `matched_rules` after a capacity override?            | answered     |
-| 14 | Freeze action when the decision is overridden?        | **OPEN** — depends on Q1 |
+| 14 | Which matches can trigger a freeze?                   | answered     |
 | 15 | Verdict with an unknown `ref_seq`?                    | answered     |
 | 16 | Which events are "money events"?                      | answered     |
 | 17 | Does `SESSION_START` create the session?              | answered     |
@@ -481,3 +472,80 @@ session table entry before or after validating the `SESSION_START`.
 matching rule aggregation" the task brief calls out, and they affect every
 night on which two rules match the same event. If the hidden nights score
 badly on `matched_rules` or on the decision, revisit these three first.
+
+## Phase 1 gateway contract corrections
+
+**Contract problem: missing historical fields**
+
+**Where:** app/core/contracts.py :: compute_feature and compute_builtin_fact
+
+**The case:** Password reset method, new device ID and beneficiary account
+ID were unavailable in committed history.
+
+**What I did:** Added optional `HistoryEntry.method`,
+`HistoryEntry.new_device_id` and `HistoryEntry.beneficiary_account_id`.
+The gateway populates them on commit.
+
+**What I think should change:** Member 3 should read these fields for
+`f.last_reset_method`, `f.new_device` and
+`counterparty.mins_since_beneficiary_add`. Existing constructors remain valid.
+
+**Contract problem: pending delivery and synchronous compilation**
+
+**Where:** app/core/contracts.py :: handle_event and compile_ruleset,
+and the gateway lifecycle signatures in CONTRACTS.md
+
+**The case:** The architecture suggested an immediate ACK for an early event.
+Awaiting a sequence gap or calling a synchronous compiler inline would
+prevent timely processing of other requests.
+
+**What I did:** The gateway gives each accepted event one response future.
+Identical in-flight deliveries share it. It waits for gaps outside the
+session lock and runs the synchronous compiler in a worker thread. Gateway
+helpers `start_session` and `update_rules` are now async.
+
+**What I think should change:** Keep the compiler synchronous and pure. The
+HTTP contract and the callable compiler interface are unchanged. Await the
+gateway lifecycle helpers in any direct gateway callers.
+
+**Contract problem: fallback default and freeze eligibility**
+
+**Where:** app/core/contracts.py :: compile_ruleset, evaluate_ruleset and decide
+
+**The case:** Failed initial compilation still needs the supplied default
+decision and reason. A freeze can come from a later evaluated DECLINE
+match when the final decision is DECLINE.
+
+**What I did:** The gateway installs a default-only ruleset after an initial
+failure and preserves the previous ruleset after a failed update. The
+contract now states how to use the existing per-rule results or matched
+IDs for eligibility.
+
+**What I think should change:** Member 4 should apply Q14 and support a
+compiled ruleset with zero rules. The provisional and unresolved decision
+and reason aggregation in Q1–Q3 needs team review.
+
+**Contract problem: internal rule facts and the missing-value negation**
+
+**Where:** app/core/contracts.py :: required_facts and evaluate_condition
+
+**The case:** The compiler stub includes event paths in required facts,
+but the executable contract excluded them. AGENTS.md also contradicted
+Rule Language 1.4 about negating a false leaf on a missing fact.
+
+**What I did:** Aligned both descriptions with evaluation requirements.
+The gateway strips `event.*` paths from response facts.
+
+**What I think should change:** Members 2–4 should keep event paths, compute
+them internally, and apply normal boolean negation after a leaf is evaluated.
+
+## Delivery details outside the graded protocol
+
+The grader uses identical payloads for duplicates and treats SESSION_END
+as the final event. The gateway compares the recognized wire fields,
+including `received_at`, after normalization. Missing and null optional
+`memo` are equivalent. An unseen delivery after SESSION_END returns
+`STALE_SEQ`; accepted deliveries still replay. For a buffered event whose
+timestamp conflicts with a newly committed predecessor, validation is
+rechecked before dispatch. The rejected event leaves its sequence available
+for a corrected delivery.

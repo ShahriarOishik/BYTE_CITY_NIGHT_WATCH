@@ -58,7 +58,8 @@ These hold for every module, every function.
 | `cached_responses`                              | Gateway       |
 | `history`                                       | Gateway       |
 | `ruleset` / `ruleset_version`                   | Gateway       |
-| `accounts` (balances, `frozen`)                  | Engine        |
+| `accounts` (opening construction)              | Gateway       |
+| `accounts` (ledger balances, `frozen`)          | Engine        |
 | `holds`                                         | Engine        |
 | `frozen_accounts`                               | Engine        |
 | `hold_capacity_used`                            | Engine        |
@@ -116,8 +117,8 @@ class Event(BaseModel):
     rules: RawRuleset | None         # RULES_UPDATE
 ```
 
-`extra="allow"`: Problem Statement 7.2 says unlisted fields may appear on
-any event and must be ignored.
+The gateway projects the type-specific wire schema before constructing the
+model so unlisted fields cannot affect evaluation or idempotency.
 
 ### AccountState
 
@@ -296,6 +297,9 @@ class HistoryEntry(BaseModel):
     geo: str | None
     amount: int | None
     memo: str | None
+    method: str | None
+    new_device_id: str | None
+    beneficiary_account_id: str | None
     counterparty_account_id: str | None
     counterparty_first_seen: date | None
     success: bool | None
@@ -350,8 +354,8 @@ Raises `CompilationFailedError` when a rule cannot be compiled.
 rule with `priority=0` and `enabled=True`; the caller overwrites them with
 the wire values. Raises `CompilationFailedError`.
 
-**`required_facts`** — every fact name the enabled rules read. The gateway
-uses it to decide which facts to ask the feature engine for.
+**`required_facts`** — every fact name the enabled rules read, including
+`event.*` for evaluation. The HTTP facts map omits those fields.
 
 Internal helpers: `parse_condition`, `parse_outcome`, `parse_stop_flag`,
 `validate_condition`, `extract_facts`.
@@ -361,7 +365,8 @@ Contract notes:
 - Never mutates `raw`; never touches session state.
 - Raises **only** `CompilationFailedError`.
 - Compiling counts towards the 8-second request budget, so the gateway must
-  compile only on `SESSION_START` and `RULES_UPDATE`.
+  compile only on `SESSION_START` and `RULES_UPDATE`. The gateway calls the
+  synchronous compiler in a worker thread.
 - A rule that mentions something the keyword table does not define is
   **not** a failure: it reads a missing fact.
 
@@ -520,7 +525,10 @@ Contract notes:
 - Hold capacity is counted by the Dhaka clock hour of the held event, and
   only final HOLDs use it.
 - Capacity never comes back during that hour.
-- A freeze cannot be undone.
+- When the final decision is DECLINE, any evaluated, matched DECLINE rule
+  with `freeze=True` can trigger the freeze. The existing rule results and
+  matched IDs carry the information needed to check the full set. A freeze
+  cannot be undone.
 - A `FRAUD` verdict on a transfer marks the payee as a confirmed fraudster
   for the rest of the night, whatever the decision on that transfer was.
 
@@ -546,9 +554,9 @@ Session lifecycle:
 
 ```python
 def get_or_create_session(session_id: str) -> SessionState
-def start_session(event: Event, state: SessionState) -> HTTPResult
+async def start_session(event: Event, state: SessionState) -> HTTPResult
 def end_session(event: Event, state: SessionState) -> HTTPResult
-def update_rules(event: Event, state: SessionState) -> HTTPResult
+async def update_rules(event: Event, state: SessionState) -> HTTPResult
 ```
 
 Sequencing and idempotency:
@@ -583,13 +591,16 @@ Contract notes:
   and committing events to history.
 - The lock is **per session**, never global.
 - A pending event must never block the arrival of the missing sequence
-  number: the gap wait must not hold the session lock.
+  number: the gap wait must not hold the session lock. Pending HTTP calls
+  await their own event's result, and identical deliveries share it.
 - A duplicate delivery gets **exactly** the response the first time gave,
   even if the rules have changed since.
 - The same `seq` with a different payload is `PAYLOAD_MISMATCH` (409).
 - A `seq` behind the night with no cached response is `STALE_SEQ` (409).
 - Ruleset installation is **atomic**: compile first, swap second. A failed
-  update leaves the previous ruleset in force.
+  update leaves the previous ruleset in force. On initial compilation
+  failure the gateway installs a default-only ruleset using the supplied
+  decision and reason. Both failures take their turn and are cached.
 - Each invalid test event has **exactly one** problem, so the validation
   checks the fields in a fixed order and stops at the first failure.
 - The whole request must fit in 8 seconds.

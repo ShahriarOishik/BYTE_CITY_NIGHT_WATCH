@@ -316,8 +316,8 @@ class CompiledRuleset(BaseModel):
     default: CompiledOutcome
     rules: list[CompiledRule] = Field(default_factory=list)
 
-    #: Every fact name read by any *enabled* rule. This is the exact set of
-    #: facts that must appear in the HTTP ``facts`` response.
+    #: Every fact name read by any enabled rule, including event paths used
+    #: for internal evaluation.
     required_facts: frozenset[str] = Field(default_factory=frozenset)
 
     def enabled_rules(self) -> list[CompiledRule]:
@@ -429,6 +429,9 @@ class HistoryEntry(BaseModel):
     geo: str | None = None
     amount: int | None = None
     memo: str | None = None
+    method: str | None = None
+    new_device_id: str | None = None
+    beneficiary_account_id: str | None = None
     counterparty_account_id: str | None = None
     counterparty_first_seen: date | None = None
     success: bool | None = None
@@ -560,8 +563,9 @@ class RuleResult(BaseModel):
 class RuleEvaluationResult(BaseModel):
     """The result of evaluating the whole ruleset against one event.
 
-    ``matched_rules`` is in evaluation order. ``decision`` is the outcome of
-    the first matching rule, or the ruleset default when nothing matched.
+    ``matched_rules`` contains the evaluated matches in evaluation order.
+    ``decision`` uses the ruleset default when nothing matched. Freeze
+    eligibility uses all evaluated, matched DECLINE outcomes (PS 10.2).
     """
 
     model_config = ConfigDict(extra="forbid")

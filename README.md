@@ -54,16 +54,26 @@ curl -s localhost:8000/health
 # {"status":"ok"}
 ```
 
-**One worker, always.** The state of a night lives in the process memory. A
-second worker would answer from a different view of the night. Scale out with
-more containers, never with more workers.
+**One worker and one replica.** The service holds its session state in
+process memory. Restarting the instance loses active sessions and their caches.
 
 ## Docker
 
 ```bash
 docker build -t night-watch .
-docker run -p 8000:8000 --env-file .env night-watch
+docker run --rm -p 8000:8000 night-watch
 ```
+
+### Poridhi deployment
+
+Build the repository Dockerfile from the integrated commit. Route the public
+HTTPS endpoint to container port `8000` and configure `GET /health` as the
+readiness probe. Keep one replica and use an ingress request timeout of at
+least eight seconds. The service requires no credentials to start.
+
+Before submission, verify `GET /health` and replay Night 0 over HTTPS, including
+the concurrent out-of-order wave. Keep the same instance running throughout
+the evaluation window.
 
 ## Tests
 

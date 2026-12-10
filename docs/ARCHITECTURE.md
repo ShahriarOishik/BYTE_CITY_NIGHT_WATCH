@@ -124,7 +124,7 @@ One `POST /decide` call, end to end.
   ├───────────────────────────────────────────────┤
   │ 5. Is this seq's turn?                       │
   │    yes → process it                          │
-  │    no  → park it as pending, ACK, and return │
+  │    no  → queue it and await its own response │
   ├───────────────────────────────────────────────┤
   │ 6. Process the event                         │
   │    SESSION_START → config + accounts + rules │
@@ -216,9 +216,10 @@ anything else in that night.
   swap the ruleset in
 ```
 
-The same holds for `SESSION_START`: a failed compilation leaves the night
-with its config and accounts but **no rules**, so every event that reaches
-the rule engine afterwards finds an empty ruleset.
+On failed `SESSION_START` compilation, the gateway retains the config and
+opening accounts and installs a ruleset with zero rules and the supplied
+default decision and reason. The synchronous compiler runs in a worker
+thread so other sessions can continue during compilation.
 
 ---
 
@@ -254,9 +255,9 @@ lock.
 and moves past it. Otherwise one lost event would freeze the whole night and
 every later check on it would fail.
 
-**Duplicates.** The same event may reach the service more than once. The
-gateway stores every response under its `seq`, so a duplicate gets *exactly*
-the response the first time gave — even if the rules have changed since.
+**Duplicates.** Identical pending deliveries await the same response
+future. The gateway caches the original status and body under its `seq`
+for replay after rules change or the session ends.
 
 **Payload mismatch.** The same `seq` with a *different* payload is a
 `PAYLOAD_MISMATCH` (409). The night continues.
@@ -310,7 +311,8 @@ not define reads a *missing* fact. It is not a compilation failure
 (Rule Language 1.1 and 1.6 item 5).
 
 The compiler also reports the **required facts**: every fact name the
-enabled rules read. That set is exactly what the HTTP response must carry.
+enabled rules read. That set includes any event fields read by the rules. The HTTP response
+omits `event.*` paths from its facts map.
 
 ---
 
@@ -384,7 +386,7 @@ first step that produces a response ends the pipeline, except that steps
   │ 5. HOLD CAPACITY                       │  HOLD but this hour is full
   │    → APPROVE, [HOLD_CAPACITY_EXCEEDED]  │  matched_rules does not change
   ├─────────────────────────────────────────┤
-  │ 6. FREEZE                              │  a matching DECLINE rule says so
+  │ 6. FREEZE                              │  final DECLINE + any matched freeze
   │    actions += [FREEZE]                  │
   ├─────────────────────────────────────────┤
   │ 7. APPLY AND STORE                     │  apply the money effect,

@@ -1,11 +1,10 @@
 # Night Watch -- production image.
 #
 # One Uvicorn worker on purpose: the session state lives in the process
-# memory, so a second worker would answer with a different view of the
-# night. Scale out by running more containers, never more workers.
+# memory, so a second worker or replica would see a different night state.
 #
 #   docker build -t night-watch .
-#   docker run -p 8000:8000 --env-file .env night-watch
+#   docker run -p 8000:8000 night-watch
 
 FROM python:3.12-slim
 
