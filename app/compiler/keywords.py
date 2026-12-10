@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from app.core.constants import AgeBand, EntryMode, EventType, Rail, Segment, Verdict
 
@@ -20,6 +21,8 @@ _EVENT_TYPES = {
     "incoming remittance": EventType.REMITTANCE_IN,
     "analyst verdict": EventType.ANALYST_VERDICT,
 }
+#: The plain names of the event types, as the desk says them.
+EVENT_TYPE_NAMES: frozenset[str] = frozenset(_EVENT_TYPES)
 _VALUES = {
     **_EVENT_TYPES,
     **{value.lower().replace("_", " "): value for cls in (Rail, Segment, EntryMode, Verdict) for value in cls},
@@ -147,6 +150,7 @@ _WINDOW_FEATURES = tuple((re.compile(pattern), keys) for pattern, keys in (
 ))
 
 
+@lru_cache(maxsize=8192)
 def fact_for(subject: str) -> str:
     """Resolve a normalized subject, retaining undefined facts under unknown.*."""
     subject = re.sub(r"^(?:the|a|an) ", "", subject)

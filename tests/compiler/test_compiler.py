@@ -499,3 +499,64 @@ def test_ruleset_handles_empty_rules_and_rejects_duplicate_ids() -> None:
     with pytest.raises(CompilationFailedError, match="duplicate rule ID") as error:
         compile_ruleset(raw)
     assert error.value.rule_id == "dup"
+
+
+# ---------------------------------------------------------------------------
+# Regressions: connectors inside undefined facts, list items, many groups
+# ---------------------------------------------------------------------------
+
+_DEVICE_BIG = (
+    "the number of transfers or MFS cash-outs from the same device of 10000 Taka "
+    "or more in the {} minutes before this one"
+)
+_HOLD = ", hold it for the analysts as mule activity, and keep checking the rest."
+
+
+def test_unsupported_window_with_or_in_the_name_stays_one_missing_fact() -> None:
+    rule = compile_rule_text("R", f"If {_DEVICE_BIG.format(47)} is at least 1{_HOLD}")
+    assert rule.when.kind == "leaf"
+    assert rule.when.fact.startswith("unknown.")
+    assert (rule.when.op, rule.when.value) == (Operator.GTE, 1)
+
+
+def test_supported_window_with_or_in_the_name_is_still_the_feature() -> None:
+    rule = compile_rule_text("R", f"If {_DEVICE_BIG.format(60)} is at least 1{_HOLD}")
+    assert rule.when == leaf("f.dev_big_60m", Operator.GTE, 1)
+
+
+def test_a_condition_before_an_undefined_fact_is_not_absorbed() -> None:
+    rule = compile_rule_text("R", f"If aged 60 or more and the risk score is at least 5{_HOLD}")
+    assert rule.when == CompiledCondition(kind="all", children=[
+        leaf("event.customer.age_band", Operator.EQ, "60+"),
+        leaf("unknown.risk score", Operator.GTE, 5),
+    ])
+
+
+@pytest.mark.parametrize("text", [
+    "the amount is one of [1, 2], and aged 60 or more",
+    "the amount is one of these: 1, 2, and aged 60 or more",
+    "(the amount is one of 1, 2), and aged 60 or more",
+])
+def test_a_list_does_not_swallow_the_next_condition(text: str) -> None:
+    assert parse_condition(text) == CompiledCondition(kind="all", children=[
+        leaf("event.amount", Operator.IN, [1, 2]),
+        leaf("event.customer.age_band", Operator.EQ, "60+"),
+    ])
+
+
+def test_many_counted_groups_with_either_lists_and_negation_compile() -> None:
+    group = (
+        'two things: either the amount is at least 5 or the amount is less than 2, '
+        'and it is not the case that the rail is one of these: "RTGS", "NPSB"'
+    )
+    rule = compile_rule_text("R", "If 20 things come together: " + ", ".join([group] * 20) + _HOLD)
+    expected_group = CompiledCondition(kind="all", children=[
+        CompiledCondition(kind="any", children=[
+            leaf("event.amount", Operator.GTE, 5),
+            leaf("event.amount", Operator.LT, 2),
+        ]),
+        CompiledCondition(kind="not", children=[
+            leaf("event.rail", Operator.IN, ["RTGS", "NPSB"]),
+        ]),
+    ])
+    assert rule.when == CompiledCondition(kind="all", children=[expected_group] * 20)

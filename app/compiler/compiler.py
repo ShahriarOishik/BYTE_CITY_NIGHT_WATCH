@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any
 
-from app.compiler.keywords import fact_for, implied_leaf, spoken_value, verbal_comparison
+from app.compiler.keywords import (
+    EVENT_TYPE_NAMES,
+    fact_for,
+    implied_leaf,
+    spoken_value,
+    verbal_comparison,
+)
 from app.core.constants import (
     ARRAY_OPERATORS,
     FRAUD_REASON_CODES,
@@ -71,8 +77,13 @@ def _prose(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("’", "'").lower())
 
 
+@lru_cache(maxsize=4096)
 def _mask(text: str, *, groups: bool = False) -> str:
-    """Hide literals, and optionally bracketed spans, without moving offsets."""
+    """Hide literals, and optionally bracketed spans, without moving offsets.
+
+    Cached: the parser asks for the same views many times while it searches
+    for group boundaries, and each scan is linear in the text.
+    """
     text = _QUOTED.sub(lambda match: " " * len(match[0]), text)
     if not groups:
         return text
@@ -158,7 +169,7 @@ def _leaf(text: str) -> CompiledCondition:
         fact = fact_for(subject)
         if fact.startswith("unknown."):
             subject_mask = subject_view[:predicate.start()]
-            if _CONNECTORS.search(subject_mask):
+            if _joins_conditions(subject_mask):
                 continue
             if _PREDICATE.search(subject_mask) and not subject.startswith(
                 ("whether ", "what ", "where ", "how ")
@@ -173,6 +184,8 @@ def _leaf(text: str) -> CompiledCondition:
                 op, value = Operator.IS_MISSING, None
             elif phrase in {"is one of", "is none of"}:
                 op = Operator.IN if phrase == "is one of" else Operator.NOT_IN
+                if _list_ends_before_a_condition(tail, fact):
+                    raise _failure("a list item is a separate condition")
                 value = _array(tail)
             elif phrase.startswith("contains any of"):
                 op = Operator.CONTAINS_ANY
@@ -189,10 +202,60 @@ def _leaf(text: str) -> CompiledCondition:
     raise error
 
 
+_TYPE_NAME = "(?:" + "|".join(
+    re.escape(name) + "s?" for name in sorted(EVENT_TYPE_NAMES, key=len, reverse=True)
+) + ")"
+_TYPE_LIST = re.compile(rf"\b{_TYPE_NAME}(?:(?:,|,? or|,? and) (?:an? )?{_TYPE_NAME})+(?![\w-])")
+
+
+def _list_ends_before_a_condition(tail: str, fact: str) -> bool:
+    """Whether a spoken list runs into a condition on another fact.
+
+    "the amount is one of 1, 2, and aged 60 or more" is two conditions:
+    "aged 60 or more" is a whole age-band condition, not a third amount. A
+    list of age bands that ends in "aged 60 or more" stays one list.
+    """
+    view = _mask(tail, groups=True)
+    bounds = [right for _, right, _ in _separators(view)]
+    for start, end in zip(bounds, [left for left, _, _ in _separators(view)][1:] + [len(tail)]):
+        implied = implied_leaf(tail[start:end].strip())
+        if implied is not None and implied[0] != fact:
+            return True
+    return False
+
+
+def _joins_conditions(view: str) -> bool:
+    """Whether a connector in an undefined subject may separate conditions.
+
+    The keyword table names its event kinds with connectors ("transfers or
+    MFS cash-outs"), so an undefined variant such as a 47-minute window keeps
+    them and stays one missing fact. Every other connector may separate
+    conditions, so the subject is not taken as a single fact.
+    """
+    view = _TYPE_LIST.sub(lambda match: " " * len(match[0]), view)
+    return next(_separators(view), None) is not None
+
+
+# A list element on its own (a masked literal, number, true, false or null)
+# never starts a condition, so a connector before one cannot end a condition.
+_LIST_ITEM_AHEAD = re.compile(r"\s*(?:(?:-?[0-9]+|true|false|null)\s*)?(?:[,;]|\b(?:and|or)\b|$)")
+
+
 def _separators(view: str) -> Iterator[tuple[int, int, str]]:
+    return iter(_separator_list(view))
+
+
+@lru_cache(maxsize=4096)
+def _separator_list(view: str) -> tuple[tuple[int, int, str], ...]:
+    return tuple(_find_separators(view))
+
+
+def _find_separators(view: str) -> Iterator[tuple[int, int, str]]:
     for match in _CONNECTORS.finditer(view):
         token = match[0]
         if token == "or" and re.match(r" (?:more|less|null)\b", view[match.end():]):
+            continue
+        if _LIST_ITEM_AHEAD.match(view, match.end()):
             continue
         yield match.start(), match.end(), token
 
