@@ -113,7 +113,7 @@ Route public HTTPS to container port `8000` with an ingress timeout of at least 
 | Git author | Main contribution |
 | --- | --- |
 | `MashuzoTadamake` | Gateway, shared contracts, and integration |
-| `ok12ok3ok` | English rule compiler |
+| `ShahriarOishik` | English rule compiler |
 | `ishtiaqur` | Feature engine and shared test fixture |
 | `sanbisensei` | Banking engine and rule evaluator |
 
