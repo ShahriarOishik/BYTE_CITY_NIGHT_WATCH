@@ -432,6 +432,13 @@ class HistoryEntry(BaseModel):
     counterparty_account_id: str | None = None
     counterparty_first_seen: date | None = None
     success: bool | None = None
+    #: ``DEVICE_CHANGE``: the device after the change (``f.new_device``).
+    new_device_id: str | None = None
+    #: ``PASSWORD_RESET``: how the password was reset (``f.last_reset_method``).
+    method: str | None = None
+    #: ``BENEFICIARY_ADD``: the account saved as a payee
+    #: (``counterparty.mins_since_beneficiary_add``).
+    beneficiary_account_id: str | None = None
     decision: Decision | None = None
     #: The reason codes of the decision that was stored for this event.
     reason_codes: list[ReasonCode] = Field(default_factory=list)

@@ -454,6 +454,26 @@ session table entry before or after validating the `SESSION_START`.
 
 ---
 
+## Q19. `HistoryEntry` cannot feed three keyword-table facts — **RESOLVED**
+
+**The problem.** Three facts read a field of an *earlier* event that
+`HistoryEntry` did not store:
+
+| Fact | Reads, on the earlier event |
+| ---- | --------------------------- |
+| `f.new_device` | `DEVICE_CHANGE.new_device_id` |
+| `f.last_reset_method` | `PASSWORD_RESET.method` |
+| `counterparty.mins_since_beneficiary_add` | `BENEFICIARY_ADD.beneficiary.account_id` |
+
+Without them these facts always read as missing.
+
+**The change.** `HistoryEntry` gained three optional fields, each
+`str | None = None`: `new_device_id`, `method` and `beneficiary_account_id`.
+Backwards compatible. **Gateway (Member 1):** `commit_to_history` must fill
+them from the event (see `docs/CONTRACTS.md`, `HistoryEntry`).
+
+---
+
 ## Summary
 
 | # | Question                                              | Status       |
@@ -476,6 +496,7 @@ session table entry before or after validating the `SESSION_START`.
 | 16 | Which events are "money events"?                      | answered     |
 | 17 | Does `SESSION_START` create the session?              | answered     |
 | 18 | Events before `SESSION_START`?                        | **OPEN** — provisional: 400 |
+| 19 | `HistoryEntry` lacks `new_device_id`, `method`, beneficiary account | resolved — three fields added |
 
 **Q1, Q2 and Q3 are the ones that matter most.** They are the "multiple
 matching rule aggregation" the task brief calls out, and they affect every

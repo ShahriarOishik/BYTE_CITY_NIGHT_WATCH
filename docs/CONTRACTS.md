@@ -299,9 +299,18 @@ class HistoryEntry(BaseModel):
     counterparty_account_id: str | None
     counterparty_first_seen: date | None
     success: bool | None
+    new_device_id: str | None           # DEVICE_CHANGE
+    method: str | None                  # PASSWORD_RESET
+    beneficiary_account_id: str | None  # BENEFICIARY_ADD: beneficiary.account_id
     decision: Decision | None
     reason_codes: list[ReasonCode]
 ```
+
+The gateway's `commit_to_history` fills every field the event carries, with
+the same names: `customer_id` is `event.customer.id`,
+`counterparty_account_id` and `counterparty_first_seen` come from
+`event.counterparty`, and `beneficiary_account_id` from
+`event.beneficiary.account_id`. The feature engine reads nothing else.
 
 ---
 
