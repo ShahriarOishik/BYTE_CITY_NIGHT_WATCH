@@ -624,3 +624,33 @@ def test_spoken_group_heading_may_say_it_is_met(heading: str) -> None:
 def test_any_heading_may_say_it_is_met() -> None:
     condition = parse_condition("any one of these is met: the amount is at least 1, or the rail is RTGS")
     assert condition.kind == "any" and len(condition.children) == 2
+
+
+@pytest.mark.parametrize(("text", "fact", "op", "value"), [
+    ("it was sent by RTGS", "event.rail", Operator.EQ, "RTGS"),
+    ("the card was used online", "event.entry_mode", Operator.EQ, "ONLINE"),
+    ("the payment was made at a point of sale", "event.entry_mode", Operator.EQ, "POS"),
+    ("the transaction happened in the customer's home district", "txn.geo_is_home", Operator.EQ, True),
+    ("the hour on a Dhaka clock is at least 1", "txn.hour", Operator.GTE, 1),
+    ("the amount as a percentage of the customer's average monthly outgoing is at least 300",
+     "txn.amount_pct_of_monthly_avg", Operator.GTE, 300),
+    ("the payee was first paid 30 days ago or less", "counterparty.first_seen_days", Operator.LTE, 30),
+    ("the payee was added as a beneficiary 10 minutes ago or less",
+     "counterparty.mins_since_beneficiary_add", Operator.LTE, 10),
+    ("the largest transfer from the same account in the 60 minutes before this one is at least 40000",
+     "f.tr_max_60m", Operator.GTE, 40000),
+    ("the number of different agents among the MFS cash-outs of the same account in the 90 minutes "
+     "before this event, including this one, is at least 3", "f.agents_90m", Operator.GTE, 3),
+])
+def test_more_desk_wordings_reach_their_keyword(text: str, fact: str, op: Operator, value: object) -> None:
+    assert parse_condition(text) == leaf(fact, op, value)
+
+
+@pytest.mark.parametrize("text", [
+    "When the amount is at least 5: hold it for the analysts as mule activity, and keep checking the rest.",
+    "Hold it for the analysts as mule activity when the amount is at least 5. Then keep checking the rest.",
+])
+def test_outcome_placement_variants(text: str) -> None:
+    rule = compile_rule_text("R", text)
+    assert rule.when == leaf("event.amount", Operator.GTE, 5)
+    assert (rule.then.decision, rule.stop) == (Decision.HOLD, False)

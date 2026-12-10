@@ -519,7 +519,7 @@ def compile_rule_text(rule_id: str, text: str) -> CompiledRule:
         stop = _stop(normalized)
         if stop.start() < end:
             raise _failure("stop phrase precedes the outcome")
-        bridge = r"[ .,;]*(?:(?:and|once that matches|if it matches)[ ,]*)?"
+        bridge = r"[ .,;]*(?:(?:and|then|and then|once that matches|if it matches)[ ,]*)?"
         if stop.end() < len(normalized.rstrip(" .;")):
             if not re.fullmatch(bridge, normalized[end:stop.start()]):
                 raise _failure("unexpected text after the stop phrase")
@@ -527,9 +527,9 @@ def compile_rule_text(rule_id: str, text: str) -> CompiledRule:
             after = normalized[end:].strip(" .,;")
         else:
             after = normalized[end:stop.start()].strip(" .,;")
-            after = re.sub(r"(?:^|[ ,.;])(?:and|once that matches|if it matches)[ ,.;]*$", "", after).strip(" .,;")
-        before = normalized[:start].strip(" .,;")
-        before = re.sub(r"(?:^|[ ,.;])then[ ,.;]*$", "", before).strip(" .,;")
+            after = re.sub(r"(?:^|[ ,.;])(?:and|then|and then|once that matches|if it matches)[ ,.;]*$", "", after).strip(" .,;")
+        before = normalized[:start].strip(" .,;:")
+        before = re.sub(r"(?:^|[ ,.;:])then[ ,.;:]*$", "", before).strip(" .,;:")
         if before and after:
             raise _failure("condition must be before or after the outcome")
         if after and not re.match(r"^(?:if|when)\b", after):

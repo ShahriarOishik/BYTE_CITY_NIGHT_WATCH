@@ -75,9 +75,17 @@ _SUBJECTS = tuple((re.compile(pattern), name) for name, pattern in {
     "event.ref_seq": r"(?:analyst )?verdict reference sequence|seq of the earlier event the verdict is about",
     "event.verdict": r"(?:analyst(?:'s)? )?verdict",
     "account.balance": r"(?:available |current )?(?:account )?balance|what (?:the )?customer could still spend(?: from (?:this|the) account)?(?: just before this event)?",
-    "txn.hour": r"(?:local )?hour (?:in |on the clock in )?dhaka|dhaka (?:clock )?hour|hour a clock in dhaka showed when the event happened",
+    "txn.hour": (
+        r"(?:local )?hour (?:in |on the clock in )?dhaka|dhaka (?:clock |time )?hour|hour a clock in dhaka showed when the event happened"
+        r"|(?:local )?hour (?:of the day )?(?:on|by|in) (?:a |the )?(?:clock in dhaka|dhaka clock|dhaka time)"
+        r"(?: when (?:the event|this event|it|the transaction|the payment) (?:happened|was made))?"
+    ),
     "txn.geo_is_home": r"whether (?:the )?(?:event location|transaction location|geo) (?:is (?:exactly )?|matches )(?:the )?customer's (?:home location|usual city|home geo)",
-    "txn.amount_pct_of_monthly_avg": r"(?:transaction )?amount as a percent(?:age)? of (?:the |the customer's |customer's )?(?:average monthly outgoing amount|monthly average)",
+    "txn.amount_pct_of_monthly_avg": (
+        r"(?:transaction |payment )?amount as a percent(?:age)? of (?:the |the customer's |customer's |their )?"
+        r"(?:average monthly outgoing(?: amount| payments| spending)?|monthly average(?: outgoing)?(?: amount)?|"
+        r"monthly outgoing average)"
+    ),
     "counterparty.is_new": r"whether (?:the |this )?payee is new|(?:the |this )?payee's newness",
     "counterparty.first_seen_days": r"(?:how many )?days (?:ago )?since (?:the |this )?customer first paid (?:the|this) payee|(?:how many )?days ago (?:the |this )?customer first paid (?:the|this) payee",
     "counterparty.confirmed_fraud": r"whether (?:the |this )?payee (?:is (?:a )?confirmed fraudster|has been confirmed as a fraudster)",
@@ -106,7 +114,10 @@ _WINDOW = re.compile(
 )
 _COUNT = r"(?:number|count) of (?:earlier |previous )?"
 _TOTAL = r"(?:total|sum) (?:amount |value )?(?:of|over) (?:earlier |previous )?"
-_MAX = r"(?:(?:largest|highest|maximum) amount (?:of|among|over)|amount of the largest of) (?:earlier |previous )?"
+_MAX = (
+    r"(?:(?:largest|highest|biggest|maximum) amount (?:of|among|over)(?: the)?|amount of the largest of(?: the)?"
+    r"|(?:largest|highest|biggest|maximum)) (?:earlier |previous )?"
+)
 _ACCOUNT = r"(?: (?:from|of|on|by|for) (?:the |this )?(?:same |this )?account)"
 _CUSTOMER = r"(?: (?:from|of|by|for) (?:the |this )?(?:same |this )?customer)"
 _CARD = r"(?: (?:from|of|on|with|using|for) (?:the |this )?(?:same |this )?card)"
@@ -152,8 +163,22 @@ _WINDOW_FEATURES = tuple((re.compile(pattern), keys) for pattern, keys in (
 
 @lru_cache(maxsize=8192)
 def fact_for(subject: str) -> str:
-    """Resolve a normalized subject, retaining undefined facts under unknown.*."""
-    subject = re.sub(r"^(?:the|a|an) ", "", subject)
+    """Resolve a normalized subject, retaining undefined facts under unknown.*.
+
+    A trailing comma (", including this one,") is not part of the name. When
+    the subject is not recognised, it is tried once more without "the" after
+    a preposition ("among the MFS cash-outs" reads as "among MFS cash-outs").
+    """
+    subject = re.sub(r"^(?:the|a|an) ", "", subject.strip().rstrip(" ,"))
+    name = _lookup(subject)
+    if name is None:
+        simpler = re.sub(r"\b(among|across|in|of|from|for|with|on|by|over|to) the ", r"\1 ", subject)
+        if simpler != subject:
+            name = _lookup(simpler)
+    return name or f"unknown.{subject}"
+
+
+def _lookup(subject: str) -> str | None:
     for pattern, name in _SUBJECTS:
         if pattern.fullmatch(subject):
             return name
@@ -170,7 +195,7 @@ def fact_for(subject: str) -> str:
                     if digits == str(minutes) and bool(window["include"]) == included:
                         return name
                 break
-    return f"unknown.{subject}"
+    return None
 
 
 def spoken_value(text: str) -> str | None:
@@ -181,11 +206,24 @@ def spoken_value(text: str) -> str | None:
 
 def implied_leaf(text: str) -> tuple[str, str | bool] | None:
     """Resolve English predicates that carry their own equality value."""
+    entry = re.fullmatch(
+        r"(?:(?:the |this )?card (?:was|is) used|(?:the |this )?(?:card )?payment (?:was|is) made|it (?:was|is) (?:made|used|paid))"
+        r" (online|at (?:a |the )?point of sale|in person at (?:a |the )?point of sale)",
+        text,
+    )
+    if entry:
+        return "event.entry_mode", "ONLINE" if entry[1] == "online" else "POS"
+    if re.fullmatch(
+        r"(?:it|this|the (?:transaction|event|payment|transfer|cash-out)) (?:happened|was made|took place|is)"
+        r" in (?:the )?customer's (?:home (?:district|city|location|geo)|usual (?:city|district)(?: or district)?)",
+        text,
+    ):
+        return "txn.geo_is_home", True
     if re.fullmatch(r"(?:(?:it(?:'s| is)|this is) (?:a )?transfer to )?(?:a |the |this )?payee (?:they|(?:this|the) customer) (?:has |have )?never paid before|(?:it(?:'s| is) a transfer to a )?new payee|(?:the |this )?payee is new", text):
         return "counterparty.is_new", True
     if re.fullmatch(r"(?:the |this )?payee (?:is (?:a )?confirmed fraudster|has been confirmed as a fraudster)", text):
         return "counterparty.confirmed_fraud", True
-    if re.fullmatch(r"(?:it(?:'s| is) |this (?:was|is) |(?:the )?transfer (?:was|is) )?sent by (?:npsb|beftn|rtgs|internal)", text):
+    if re.fullmatch(r"(?:it(?:'s| is| was) |this (?:was|is) |(?:the |this )?(?:transfer|money) (?:was|is) )?sent (?:by|over|via) (?:npsb|beftn|rtgs|internal)", text):
         return "event.rail", text.split()[-1].upper()
     event = re.fullmatch(r"(?:it(?:'s| is)|this is) (?:a |an )?(.+)", text)
     if event and event[1] in _EVENT_TYPES:
@@ -208,6 +246,20 @@ def verbal_comparison(text: str) -> str:
     if elapsed:
         event = elapsed[1] or "sim swap"
         return f"minutes since the customer's last {event} is {elapsed[3]}"
+    payee = re.fullmatch(
+        r"(?:(?:the |this )?customer first paid (?:the |this )?payee|(?:the |this )?payee was first paid(?: by (?:the |this )?customer)?)"
+        r" (.+ days? ago.*)",
+        text,
+    )
+    if payee:
+        return f"days ago the customer first paid the payee is {payee[1]}"
+    added = re.fullmatch(
+        r"(?:(?:the |this )?customer (?:last )?added (?:the |this )?payee as a beneficiary|(?:the |this )?payee was (?:last )?added as a beneficiary)"
+        r" (.+ minutes? ago.*)",
+        text,
+    )
+    if added:
+        return f"minutes since the customer last added the payee as a beneficiary is {added[1]}"
     logins = re.fullmatch(rf"(?:the |this )?customer (?:has )?failed to log in ({_SPOKEN_THRESHOLD}) times? (.+)", text)
     if logins and _WINDOW.fullmatch(" " + logins[2]):
         return f"number of failed logins of the same customer {logins[2]} is {logins[1]}"
