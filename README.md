@@ -15,9 +15,9 @@ The service exposes two endpoints:
 
 ## Status
 
-Phase 0 -- the shared foundation. The architecture, the shared models, the
-interface contracts and the module skeletons are in place; the four modules
-are implemented independently from this commit.
+The team collaborates directly on `main`. Follow the
+[GitHub workflow](docs/TEAM_GITHUB_WORKFLOW.md) and edit only the paths
+assigned to your module.
 
 ## Layout
 
@@ -90,7 +90,7 @@ Read, in this order:
 2. `docs/specifications/` -- the official documents. They are the source of
    truth; nothing in this repository overrides them.
 3. `docs/CONTRACTS.md` -- the interfaces you must code against.
-4. `docs/TEAM_RULES.md` -- who owns what, and how we merge.
+4. `docs/TEAM_RULES.md` -- file ownership and synchronization.
 
 ## The official documents
 

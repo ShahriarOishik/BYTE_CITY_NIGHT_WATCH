@@ -18,13 +18,12 @@ Read these, in this order. Do not skip ahead.
    repository and the official documents disagree, the official documents
    win, and you report the disagreement.
 3. **`docs/CONTRACTS.md`** — the interfaces you must code against.
-4. **`docs/TEAM_RULES.md`** — ownership, branching, merging, conventions.
+4. **`docs/TEAM_RULES.md`** — ownership, synchronization, commits, conventions.
 5. **`docs/ARCHITECTURE.md`** — how the pieces fit together.
 6. **`docs/OPEN_QUESTIONS.md`** — the ambiguities already found.
 
-Then read the code of the module you own. It is Phase 0's skeleton: the
-signatures and contracts are real and binding, the bodies raise
-`NotImplementedError`.
+Then read the code of the module you own. The signatures and contracts
+are binding.
 
 ---
 
@@ -39,10 +38,11 @@ Each agent works on exactly one module and one test directory:
 | Member 3 | `app/features/`   | `tests/features/`  |
 | Member 4 | `app/engine/`     | `tests/engine/`    |
 
-**Work exclusively within your module and your test directory.** Do not
-create files outside them. Do not edit another member's implementation. If
-you need something from another module that does not exist yet, code against
-the published contract and let the import resolve at merge time.
+**Work exclusively in paths you own.** The team leader also owns shared
+core, shared fixtures, integration tests, documentation and deployment
+configuration. See `docs/TEAM_RULES.md` for the full list. Do not edit
+another member's implementation. Use its published contract and mock
+unfinished dependencies in your own tests.
 
 ---
 
@@ -75,16 +75,19 @@ needs FastAPI, Uvicorn, Pydantic and the test tools, and that is all.
 
 **Report contract problems instead of independently changing the
 architecture.** If a contract is wrong, ambiguous or missing, say so —
-in the pull request description and in `docs/OPEN_QUESTIONS.md`. A wrong
+in `docs/OPEN_QUESTIONS.md` and to the affected owners. A wrong
 architecture is much more expensive to unwind than a wrong function.
 
 **Write tests for your own component.** Every function you implement gets
 tests. The suite must pass before you push.
 
-**Commit changes regularly.** Small, working commits. One concern each.
+**Collaborate directly on `main`.** Fetch and synchronize before editing
+and again before pushing. Stage explicit owned paths and inspect the staged
+diff. Keep each commit focused, run the suite on the synchronized result
+and push normally. Never force-push or rewrite shared history.
 
 **Do not delete or rewrite another member's work.** Not even a typo fix.
-Not even a "drive-by" cleanup. That is what the merge is for.
+Ask the owner to make changes in their module.
 
 ---
 
@@ -175,8 +178,8 @@ Your module is done when:
 3. The docstrings state the input, the output, the exceptions and the
    state-mutation rules.
 4. The tests in your directory cover your module and pass.
-5. `pytest` passes on the whole suite, after a `git rebase main`.
-6. You have not touched a file outside your module and your test directory.
+5. `pytest` passes on the synchronized `main` before you push.
+6. Your staged changes are limited to your owned paths.
 7. You have written down any contract problem you hit, instead of working
    around it.
 
@@ -198,5 +201,5 @@ When the contract does not fit, report it like this:
 **What I think should change:** <the proposal, and why>
 ```
 
-Put it in the pull request description and in
-`docs/OPEN_QUESTIONS.md`. Do not change the contract yourself.
+Record it in `docs/OPEN_QUESTIONS.md` and notify the affected owners.
+The team leader coordinates shared contract changes.

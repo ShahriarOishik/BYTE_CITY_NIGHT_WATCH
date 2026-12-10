@@ -1,7 +1,6 @@
 # Team rules
 
-Four developers, four branches, one service. These rules keep the merge
-boring.
+Four developers collaborate directly on `main` with strict file ownership.
 
 ---
 
@@ -23,10 +22,10 @@ you call the interface that already exists.
 | `app/engine/`                 | Member 4 |
 | `tests/engine/`               | Member 4 |
 | `app/core/`                   | Team leader |
-| `tests/integration/`          | Team leader |
+| `tests/conftest.py`, `tests/integration/`, `pytest.ini` | Team leader |
 | `docs/`                       | Team leader |
 | `AGENTS.md`                   | Team leader |
-| `requirements.txt`, `Dockerfile`, `.env.example`, `.gitignore`, `README.md` | Team leader |
+| `requirements.txt`, `Dockerfile`, `.dockerignore`, `.env.example`, `.gitignore`, `README.md` | Team leader |
 
 The shared core is the team leader's because it is the one place where a
 change breaks all four people at once. It is not a status symbol: it is the
@@ -34,80 +33,29 @@ blast radius.
 
 ---
 
-## 2. Branch naming
+## 2. Start from the latest main
 
-One branch per member, created from `main`:
-
-```
-feature/gateway        # Member 1
-feature/compiler       # Member 2
-feature/features       # Member 3
-feature/engine         # Member 4
-```
-
-Never work on `main` directly. Never branch from another member's branch —
-branch from `main`, so the four branches stay independent and the merge is
-a merge of four unrelated histories.
-
-```
-git checkout main
-git pull
-git checkout -b feature/compiler
-```
-
----
-
-## 3. The merge procedure
-
-**Phase 0 (the foundation)** is merged first, by the team leader, and every
-member rebases on it:
+Switch to `main` from a clean working tree. Fetch and fast-forward before
+editing. If local commits already exist and histories have diverged, use
+the synchronization procedure below.
 
 ```bash
-git checkout main
-git pull
-git rebase main
+git switch main
+git fetch origin
+git merge --ff-only origin/main
 ```
 
-That gives everyone the same shared core, so the four branches differ only
-in the module they own.
+## 3. Commit and synchronize before pushing
 
-**While we build**, each member works on their own branch and commits
-often. Small commits, each one working. A commit that breaks the tests is
-worse than no commit, because the next person to rebase inherits the break.
+Stage explicit owned paths and review the staged diff. Commit only the
+changes for your task. Before pushing, fetch again and merge any incoming
+`origin/main` commits without rewriting history. Coordinate conflicts
+with the affected owners and preserve their work. Run the whole suite on
+the synchronized result, then push normally to `main`.
 
-**When a module is ready**, the order of merging matters, because of the
-dependency direction:
-
-```
-core  →  features  →  compiler  →  engine  →  gateway
-```
-
-`features` first, because `engine` calls it. `compiler` next, because
-`engine` calls it. `engine` before `gateway`, because the gateway calls the
-engine. The gateway merges last, when everything it calls exists.
-
-```bash
-# on main, after the earlier modules have merged
-git checkout main && git pull
-git checkout feature/engine
-git rebase main
-git checkout main
-git merge --no-ff feature/engine
-git push
-```
-
-The team leader merges. The author does not merge their own branch: a
-second pair of eyes on the merge is worth the two minutes.
-
-**Before every merge**, the whole suite passes on the branch:
-
-```bash
-git checkout feature/engine && git rebase main
-pytest
-```
-
-If it fails, fix it on the branch. Never merge a red branch and never fix
-someone else's code in the merge commit — that hides which code broke.
+If GitHub rejects a push because `main` advanced, fetch, integrate the
+incoming changes, and verify the new result before retrying. Never
+force-push. The [GitHub workflow](TEAM_GITHUB_WORKFLOW.md) has the commands.
 
 ---
 
@@ -169,10 +117,8 @@ exceptions and the state-mutation rules.
 * Never import across a module boundary in a cycle. `features` must not
   import `engine`; `compiler` must not import `features`; `core` must not
   import any of the four.
-* If you need something from another module that does not exist yet, **do
-  not import it speculatively**. Write against the contract in
-  `docs/CONTRACTS.md` and let the import error happen at merge time, where
-  it is cheap to fix.
+* For unfinished modules, use the published interface in
+  `docs/CONTRACTS.md` and mock the dependency in your tests.
 
 **Errors.**
 
@@ -234,7 +180,7 @@ fix: stuff
 ```
 
 * Never commit `.env`, keys, or anything from `.gitignore`.
-* Never force-push a branch that someone else has pulled.
+* Never force-push or rewrite shared history.
 
 ---
 
