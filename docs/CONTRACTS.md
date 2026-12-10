@@ -472,6 +472,12 @@ All pure, all deterministic, none raise.
   ascending. Disabled rules are skipped completely.
 - A rule that **matches** with `stop=True` ends the evaluation. A rule that
   does not match has no effect, whatever its stop flag.
+- The organizers clarified that the strictest evaluated match wins
+  (`DECLINE > HOLD > APPROVE`). Keep every evaluated matching rule ID in
+  `matched_rules`. Only matches with the winning decision contribute
+  reasons, in evaluation order. The team provisionally deduplicates
+  those reasons by first occurrence. If no rule matches, use the default
+  decision and reason.
 
 ### Banking
 
@@ -595,7 +601,10 @@ Contract notes:
   await their own event's result, and identical deliveries share it.
 - A duplicate delivery gets **exactly** the response the first time gave,
   even if the rules have changed since.
-- The same `seq` with a different payload is `PAYLOAD_MISMATCH` (409).
+- Within a session, pending and completed duplicates have the same `seq`
+  and normalized payload. Ignore `received_at` for identity and compare
+  every other recognized field, including `ts`. A conflicting payload
+  at the same `seq` is `PAYLOAD_MISMATCH` (409).
 - A `seq` behind the night with no cached response is `STALE_SEQ` (409).
 - Ruleset installation is **atomic**: compile first, swap second. A failed
   update leaves the previous ruleset in force. On initial compilation

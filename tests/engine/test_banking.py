@@ -224,7 +224,7 @@ def test_hold_capacity_and_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
     ev1 = _make_transfer(seq=2, amount=15000, rail=Rail.INTERNAL, counterparty_id="A-200", hour=23)
     res1 = decide(ev1, state)
     assert res1.body["decision"] == "HOLD"
-    assert res1.body["reason_codes"] == ["NONE", "ACCOUNT_TAKEOVER"]
+    assert res1.body["reason_codes"] == ["ACCOUNT_TAKEOVER"]
     assert res1.body["matched_rules"] == ["R-APPROVE", "R-HOLD"]
     assert res1.body["balance_after"] == 65000
     assert res1.body["facts"] == {"f.risk": True}

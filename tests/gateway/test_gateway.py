@@ -25,6 +25,7 @@ CUSTOMER = {
     "last_active_days": 0, "avg_monthly_out": 0, "home_geo": "Dhaka",
 }
 NIGHT_START = datetime(2026, 12, 10, 22, tzinfo=timezone(timedelta(hours=6)))
+REDELIVERY_TIME = (NIGHT_START + timedelta(minutes=10)).isoformat()
 
 
 def rules(version: str = "R-1", **default: str) -> dict[str, Any]:
@@ -219,6 +220,7 @@ async def test_completed_replay_canonicalizes_ignored_fields(client: AsyncClient
     request = transfer(2)
     first = await client.post("/decide", json=request)
     repeat = dict(reversed(list(deepcopy(request).items())))
+    repeat["received_at"] = REDELIVERY_TIME
     repeat["extra"] = {"anything": True}
     repeat["method"] = {"ignored": True}
     repeat["counterparty"]["ignored"] = 1
@@ -227,14 +229,19 @@ async def test_completed_replay_canonicalizes_ignored_fields(client: AsyncClient
     assert dependencies["decide"].call_count == 1
     assert parse_event(repeat).method is None
     assert_error(await client.post("/decide", json=request | {"amount": 6}), "PAYLOAD_MISMATCH", 409)
+    changed_ts = request | {"ts": event(4, "TRANSFER")["ts"], "received_at": REDELIVERY_TIME}
+    assert_error(await client.post("/decide", json=changed_ts), "PAYLOAD_MISMATCH", 409)
     assert len(service.get_state("S-1").history) == 2
+    assert service.get_state("S-1").history[-1].received_at == parse_event(request).received_at
 
 
 async def test_out_of_order_and_pending_duplicates(client: AsyncClient, dependencies: dict) -> None:
     await client.post("/decide", json=start())
     request = transfer(3)
     future = asyncio.create_task(client.post("/decide", json=request))
-    duplicate = asyncio.create_task(client.post("/decide", json=request))
+    duplicate = asyncio.create_task(
+        client.post("/decide", json=request | {"received_at": REDELIVERY_TIME})
+    )
     await asyncio.sleep(0)
     assert 3 in service.get_state("S-1").pending_events
     assert not future.done() and not duplicate.done()
@@ -344,12 +351,20 @@ async def test_failed_update_is_atomic_and_replays_pending_422(client: AsyncClie
     state = service.get_state("S-1")
     previous = state.ruleset
     request = event(3, "RULES_UPDATE", rules=rules("fails"))
-    deliveries = [asyncio.create_task(client.post("/decide", json=request)) for _ in range(2)]
+    retry = request | {"received_at": REDELIVERY_TIME}
+    deliveries = [
+        asyncio.create_task(client.post("/decide", json=payload))
+        for payload in (request, retry)
+    ]
     await asyncio.sleep(0)
     await client.post("/decide", json=transfer(2))
     for response in await asyncio.gather(*deliveries):
         assert_error(response, "COMPILATION_FAILED", 422)
-    assert_error(await client.post("/decide", json=request), "COMPILATION_FAILED", 422)
+    assert_error(await client.post("/decide", json=retry), "COMPILATION_FAILED", 422)
+    assert_error(
+        await client.post("/decide", json=retry | {"rules": rules("different")}),
+        "PAYLOAD_MISMATCH", 409,
+    )
     assert state.ruleset is previous and state.ruleset_version == "R-1"
     assert state.expected_seq == 4 and [item.seq for item in state.history] == [1, 2, 3]
     assert (await client.post("/decide", json=transfer(4))).json()["decision"] == "APPROVE"
@@ -415,8 +430,10 @@ async def test_session_end_preserves_original_replies(client: AsyncClient) -> No
     money = await client.post("/decide", json=transfer(2))
     request = event(3, "SESSION_END")
     assert (await client.post("/decide", json=request)).json() == ACK
-    assert (await client.post("/decide", json=request)).json() == ACK
-    assert (await client.post("/decide", json=transfer(2))).content == money.content
+    end_replay = await client.post("/decide", json=request | {"received_at": REDELIVERY_TIME})
+    assert end_replay.status_code == 200 and end_replay.json() == ACK
+    replay = await client.post("/decide", json=transfer(2, received_at=REDELIVERY_TIME))
+    assert (replay.status_code, replay.content) == (money.status_code, money.content)
     assert_error(await client.post("/decide", json=transfer(4)), "STALE_SEQ", 409)
     state = service.get_state("S-1")
     assert state.ended and [item.seq for item in state.history] == [1, 2, 3]

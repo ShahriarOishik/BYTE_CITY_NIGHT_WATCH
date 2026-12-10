@@ -31,7 +31,7 @@ from app.core.models import (
     RuleResult,
 )
 
-# Provisional team policy for multiple matches. See OPEN_QUESTIONS.md Q1–Q3.
+# Official decision order for multiple matches. See OPEN_QUESTIONS.md Q1–Q3.
 _DECISION_SEVERITY = {Decision.APPROVE: 0, Decision.HOLD: 1, Decision.DECLINE: 2}
 
 
@@ -164,7 +164,9 @@ def evaluate_ruleset(
     decision = max(
         (outcome.decision for outcome in outcomes), key=_DECISION_SEVERITY.__getitem__
     )
-    reason_codes = list(dict.fromkeys(outcome.reason for outcome in outcomes))
+    reason_codes = list(dict.fromkeys(
+        outcome.reason for outcome in outcomes if outcome.decision == decision
+    ))
     result = RuleEvaluationResult(
         matched_rules=matched_rules,
         decision=decision,

@@ -125,6 +125,6 @@ The Git history also records the foundation, workflow, and integration contribut
 
 ## Assumptions and limitations
 
-- Multiple matches use `DECLINE > HOLD > APPROVE` and deduplicate reason codes in evaluation order. The team adopted this interpretation because the specification leaves aggregation open. See [Q1–Q3](docs/OPEN_QUESTIONS.md).
+- The official clarification uses `DECLINE > HOLD > APPROVE` and includes reasons only from matches with the winning decision. Deduplicating these reasons in evaluation order remains a team assumption. See [Q1–Q3](docs/OPEN_QUESTIONS.md).
 - The deterministic compiler supports documented forms. Untested paraphrases can fail with HTTP 422 `COMPILATION_FAILED`.
 - Restarts lose in-memory balances, holds, and cached responses. Use a single worker and replica throughout evaluation.

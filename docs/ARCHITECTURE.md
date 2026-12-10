@@ -255,7 +255,8 @@ lock.
 and moves past it. Otherwise one lost event would freeze the whole night and
 every later check on it would fail.
 
-**Duplicates.** Identical pending deliveries await the same response
+**Duplicates.** Within a session and sequence, compare the validated
+payload, ignoring `received_at`. Pending duplicates share a response
 future. The gateway caches the original status and body under its `seq`
 for replay after rules change or the session ends.
 

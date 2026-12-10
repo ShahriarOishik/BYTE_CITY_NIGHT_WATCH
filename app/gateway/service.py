@@ -163,8 +163,12 @@ async def update_rules(event: Event, state: SessionState) -> HTTPResult:
 
 
 def payload_hash(event: Event) -> str:
-    """Return a stable SHA-256 digest of the validated payload without mutation."""
-    payload = json.dumps(event.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    """Hash the validated payload without the delivery timestamp."""
+    payload = json.dumps(
+        event.model_dump(mode="json", exclude={"received_at"}),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

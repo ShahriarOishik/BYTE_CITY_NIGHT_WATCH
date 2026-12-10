@@ -14,37 +14,35 @@ The documents:
 
 ---
 
-## Q1. Which decision and reasons win when several rules match? — **PROVISIONALLY RESOLVED**
+## Q1. Which decision and reasons win when several rules match? — **OFFICIALLY RESOLVED**
 
-The team leader adopted severity order `DECLINE > HOLD > APPROVE`.
-Use the highest severity among the evaluated matches. Collect each reason
-code once, in the order of its first matching rule. Use the ruleset's
-default decision and reason when no rule matches.
+The organizers clarified that the rule engine chooses the strictest
+evaluated match in the order `DECLINE > HOLD > APPROVE`. Only evaluated
+matches with the winning decision contribute to `reason_codes`, in
+evaluation order. The ruleset default supplies both fields when no rule
+matches.
 
-Decision severity and reason deduplication are team assumptions. PS 8.2
-specifies that reasons come from matched rules and that their order
-matters. The official documents leave the aggregation policy unspecified,
-and Night 0 has only one matching rule on its evaluated transaction.
-
----
-
-## Q2. Can later matching rules change the decision? — **PROVISIONALLY RESOLVED**
-
-The team leader confirmed that a later match can raise the decision
-severity and contribute a reason under Q1. Evaluate enabled rules by
-ascending priority and then ascending rule ID, as specified in RL 1.2.
-Continue until a rule both matches and has `stop=true`. The official HOLD
-capacity override and freeze eligibility still apply after evaluation
-(PS 10.2, Q13–Q14).
+The clarification leaves repeated reasons unspecified. The team continues
+to keep the first occurrence of each winning reason code.
 
 ---
 
-## Q3. Which rules appear in matched_rules when a stop flag fires? — **PROVISIONALLY RESOLVED**
+## Q2. Can later matching rules change the decision? — **OFFICIALLY RESOLVED**
 
-The team leader confirmed that `matched_rules` contains every evaluated
-match in evaluation order, including the match that stops evaluation.
-An unmatched rule with `stop=true` leaves evaluation running. This follows
-PS 8.2 and RL 1.2.
+A later evaluated match can raise the decision severity and change which
+reasons appear under Q1. Evaluate enabled rules by ascending priority and
+then ascending rule ID, as specified in RL 1.2. Continue until a rule both
+matches and has `stop=true`. The HOLD capacity override and freeze
+eligibility still apply after evaluation (PS 10.2, Q13–Q14).
+
+---
+
+## Q3. Which rules appear in matched_rules when a stop flag fires? — **ANSWERED**
+
+`matched_rules` contains every evaluated match in evaluation order,
+including the match that stops evaluation and any matches with a different
+decision. An unmatched rule with `stop=true` leaves evaluation running.
+This follows PS 8.2 and RL 1.2.
 
 ---
 
@@ -370,9 +368,9 @@ session table entry before or after validating the `SESSION_START`.
 
 | # | Question                                              | Status       |
 | - | ----------------------------------------------------- | ------------ |
-| 1 | Which decision wins when several rules match?         | provisional — highest severity, unique reasons in order |
-| 2 | Can a later matching rule change the decision?        | provisional — a later match can raise severity |
-| 3 | Which rules appear in `matched_rules` after a stop?   | provisional — all evaluated matches, including the stop match |
+| 1 | Which decision wins when several rules match?         | official — highest severity and winning-decision reasons |
+| 2 | Can a later matching rule change the decision?        | official — a later evaluated match can raise severity |
+| 3 | Which rules appear in `matched_rules` after a stop?   | answered — all evaluated matches, including the stop match |
 | 4 | Which HOLDs consume analyst capacity?                 | answered     |
 | 5 | Is `account.balance` pre- or post-event?              | answered     |
 | 6 | Which events count as outgoing payments?              | answered     |
@@ -438,8 +436,7 @@ contract now states how to use the existing per-rule results or matched
 IDs for eligibility.
 
 **What I think should change:** Member 4 should apply Q14 and support a
-compiled ruleset with zero rules. The team leader's provisional
-aggregation policy is recorded in Q1–Q3.
+compiled ruleset with zero rules. The aggregation policy is recorded in Q1–Q3.
 
 **Contract problem: internal rule facts and the missing-value negation**
 
@@ -455,12 +452,17 @@ The gateway strips `event.*` paths from response facts.
 **What I think should change:** Members 2–4 should keep event paths, compute
 them internally, and apply normal boolean negation after a leaf is evaluated.
 
+## Duplicate delivery — officially clarified
+
+The organizers clarified that a duplicate has the same session ID,
+sequence, and payload, with `received_at` allowed to differ. The gateway
+uses this identity for pending and cached deliveries and still compares
+`ts`. Missing and null optional `memo` are equivalent after wire
+normalization.
+
 ## Delivery details outside the graded protocol
 
-The grader uses identical payloads for duplicates and treats SESSION_END
-as the final event. The gateway compares the recognized wire fields,
-including `received_at`, after normalization. Missing and null optional
-`memo` are equivalent. An unseen delivery after SESSION_END returns
+The grader treats SESSION_END as the final event. An unseen delivery after SESSION_END returns
 `STALE_SEQ`; accepted deliveries still replay. For a buffered event whose
 timestamp conflicts with a newly committed predecessor, validation is
 rechecked before dispatch. The rejected event leaves its sequence available

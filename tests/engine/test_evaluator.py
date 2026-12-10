@@ -181,12 +181,40 @@ def test_evaluate_ruleset_priority_tie_break_stop_and_event_stripping() -> None:
     assert result.matched_rules == ["R-A", "R-B", "R-C"]
     assert [rule.rule_id for rule in result.rule_results] == ["R-A", "R-B", "R-C"]
     assert result.decision == Decision.DECLINE
-    assert result.reason_codes == [ReasonCode.ACCOUNT_TAKEOVER, ReasonCode.MULE_ACTIVITY]
+    assert result.reason_codes == [ReasonCode.MULE_ACTIVITY]
     # event.* must never be echoed in result.facts
     assert result.facts == {"f.x": 1}
     assert result.explanation == (
-        "DECLINE by R-A, R-B, R-C (ACCOUNT_TAKEOVER, MULE_ACTIVITY); facts: f.x=1."
+        "DECLINE by R-A, R-B, R-C (MULE_ACTIVITY); facts: f.x=1."
     )
+
+
+def test_winning_reasons_preserve_first_occurrence_order() -> None:
+    outcomes = [
+        (Decision.HOLD, ReasonCode.CARD_TESTING),
+        (Decision.DECLINE, ReasonCode.MULE_ACTIVITY),
+        (Decision.APPROVE, ReasonCode.NONE),
+        (Decision.DECLINE, ReasonCode.ACCOUNT_TAKEOVER),
+        (Decision.DECLINE, ReasonCode.MULE_ACTIVITY),
+        (Decision.DECLINE, ReasonCode.DORMANT_REACTIVATION),
+    ]
+    ruleset = CompiledRuleset(
+        version="R-1",
+        default=CompiledOutcome(decision=Decision.HOLD, reason=ReasonCode.NONE),
+        rules=[
+            CompiledRule(
+                id=f"R-{index}", priority=index, enabled=True,
+                when=CompiledCondition(kind="all", children=[]),
+                then=CompiledOutcome(decision=decision, reason=reason),
+                stop=index == 4,
+            )
+            for index, (decision, reason) in enumerate(outcomes)
+        ],
+    )
+    result = evaluate_ruleset(ruleset, {})
+    assert result.decision == Decision.DECLINE
+    assert result.matched_rules == ["R-0", "R-1", "R-2", "R-3", "R-4"]
+    assert result.reason_codes == [ReasonCode.MULE_ACTIVITY, ReasonCode.ACCOUNT_TAKEOVER]
 
 
 def test_evaluate_ruleset_stop_halts_later_rules_and_default_when_none_match() -> None:
