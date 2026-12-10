@@ -26,10 +26,11 @@ coverage.xml
 .ruff_cache/
 
 # --- secrets ---
-# `.env` holds the only real secrets. It must never be committed.
+# Keep local credentials out of version control.
 .env
 .env.*
 !.env.example
+.aws/
 *.pem
 *.key
 secrets/
@@ -38,6 +39,7 @@ credentials.json
 # --- editors and OS ---
 .idea/
 .vscode/
+.puku-cli/
 *.swp
 *.swo
 .DS_Store
@@ -45,6 +47,9 @@ Thumbs.db
 
 # --- local data ---
 *.log
+*.tmp
+*.bak
+.cache/
 logs/
 tmp/
 data/

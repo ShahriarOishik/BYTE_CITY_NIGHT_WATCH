@@ -1,152 +1,130 @@
 # Night Watch
 
-The bank's real-time rule engine. Every event of the night passes through it:
-the rules are read live, evaluated, and the bank's state is kept exactly right
-while thousands of customers transact at once.
+**Byte City AI Hackathon — RUET CSE Fest 2K27**
 
-**RUET CSE Fest 2K27 -- Byte City AI Hackathon, Mission 01.**
+Night Watch is an HTTP service for a simulated bank. It receives account events and English fraud rules, applies the active ruleset, and keeps balances, holds, and freezes consistent when requests arrive late, out of order, or more than once.
 
-The service exposes two endpoints:
+## How it works
 
-| Method | Path       | Purpose                                              |
-| ------ | ---------- | ---------------------------------------------------- |
-| `GET`  | `/health`  | `{"status": "ok"}`, HTTP 200. Ready in under 90 s.  |
-| `POST` | `/decide`  | One event in, one response out, within 8 seconds.   |
-
-## Status
-
-The team collaborates directly on `main`. Follow the
-[GitHub workflow](docs/TEAM_GITHUB_WORKFLOW.md) and edit only the paths
-assigned to your module.
-
-## Layout
-
-```
-app/
-  core/        shared models, constants, contracts, exceptions   (team leader)
-  gateway/     HTTP, sessions, sequencing, caching              (Member 1)
-  compiler/    English -> AST                                    (Member 2)
-  features/    built-in facts and historical features            (Member 3)
-  engine/      evaluation and banking mechanics                  (Member 4)
-tests/
-  gateway/ compiler/ features/ engine/ integration/
-docs/
-  ARCHITECTURE.md   how the system fits together
-  CONTRACTS.md      every shared interface and model
-  TEAM_RULES.md     how the four of us work together
-  OPEN_QUESTIONS.md the ambiguities we found in the specifications
-  specifications/   the official documents, unmodified
-AGENTS.md           the rules every coding agent follows
+```text
+HTTP request → Gateway → Banking engine → Decision
+                  │          ├→ Feature engine
+                  │          └→ Rule evaluator
+                  └→ Compiler (session start and ruleset updates)
 ```
 
-## Running it
+The gateway validates requests, orders events within each session, and caches replies for duplicate delivery. The compiler turns the desk’s English into a typed condition tree **locally, without external LLM APIs, credentials, or application environment variables**. The feature module computes facts from the event and its session history. The banking engine evaluates the rules and applies the ledger effects. Ruleset updates are atomic, and a failed update leaves the previous ruleset active.
+
+The service uses Python 3.12, FastAPI, Pydantic, and Uvicorn. It runs in one process with in-memory session state. See the [architecture](docs/ARCHITECTURE.md) and [shared contracts](docs/CONTRACTS.md).
+
+## Repository structure
+
+| Path | Purpose |
+| --- | --- |
+| `app/gateway/`, `app/main.py` | HTTP endpoints, validation, sequencing, and idempotency |
+| `app/compiler/` | Local English rule compiler |
+| `app/features/` | Event and historical facts |
+| `app/engine/` | Rule evaluation, ledger, holds, and freezes |
+| `app/core/` | Shared contracts and models |
+| `tests/` | Unit tests and the Night 0 integration replay |
+| `docs/` | Architecture, contracts, assumptions, and official specifications |
+
+## Run locally
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+git clone https://github.com/ShahriarOishik/BYTE_CITY_NIGHT_WATCH.git
+cd BYTE_CITY_NIGHT_WATCH
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Then:
-
-```bash
-curl -s localhost:8000/health
-# {"status":"ok"}
-```
-
-**One worker and one replica.** The service holds its session state in
-process memory. Restarting the instance loses active sessions and their caches.
-
-## Docker
+## Run with Docker
 
 ```bash
 docker build -t night-watch .
 docker run --rm -p 8000:8000 night-watch
 ```
 
-### Poridhi deployment
+## API
 
-1. Sign in to the [assigned Poridhi environment](https://ai.poridhi.io/login)
-   and open its lab or VM terminal. Confirm that the environment can stay up
-   until 10 PM Bangladesh time on 12 December 2026.
-2. From that terminal, build and run the verified release.
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /health` | Returns HTTP 200 and `{"status":"ok"}`. |
+| `POST /decide` | Validates one event and returns its acknowledgment, banking decision, or specified error. |
 
-   ```bash
-   git clone https://github.com/ShahriarOishik/BYTE_CITY_NIGHT_WATCH.git
-   cd BYTE_CITY_NIGHT_WATCH
-   git switch --detach 20177850b2cf00a0571babce2b38b340332960f7
-   docker build -t night-watch:2017785 .
-   docker run -d --name night-watch --restart unless-stopped -p 8000:8000 night-watch:2017785
-   curl -fsS http://127.0.0.1:8000/health
-   ```
+```bash
+curl -fsS http://127.0.0.1:8000/health
 
-3. Use the platform's public HTTPS routing to forward traffic to port
-   `8000`. Use `GET /health` for readiness and an ingress timeout of at least
-   eight seconds. Keep one replica and disable automatic builds and deploys.
-   Confirm that the environment stays awake throughout evaluation.
-4. Copy the public HTTPS base URL and run the live replay below. Pin the
-   verified release for the submission deadline at 10 PM Bangladesh time
-   on 10 December 2026.
+curl -fsS http://127.0.0.1:8000/decide \
+  -H 'Content-Type: application/json' --data-binary @- <<'JSON'
+{
+  "session_id": "S-example",
+  "seq": 1,
+  "type": "SESSION_START",
+  "ts": "2026-12-10T22:30:00+06:00",
+  "received_at": "2026-12-10T22:30:00+06:00",
+  "config": {
+    "night_start": "2026-12-10T22:30:00+06:00",
+    "night_end": "2026-12-11T04:00:00+06:00",
+    "hold_capacity_per_hour": 5,
+    "gap_timeout_ms": 1500,
+    "accounts": [{"account_id":"A-100","customer_id":"C-100","balance":80000}],
+    "rules": {"version":"R-1","default":{"decision":"APPROVE","reason":"NONE"},"rules":[]}
+  }
+}
+JSON
+```
 
-The runtime needs no environment variables, API keys, or provider account.
-Rule compilation uses a local, deterministic English parser. The validated
-local load test used one CPU and 256 MiB of container memory. Hosting usage
-and plan duration need confirmation in the assigned Poridhi account.
+A successful session start returns `{"decision":"ACK","reason_codes":["NONE"],"matched_rules":[],"actions":[]}`. The [official specifications](docs/specifications/) define the event types, status codes, and decision fields.
 
-## Tests and live verification
+## Tests
 
 ```bash
 python -m pytest
 ```
 
-The live replay checks readiness, HTTP statuses and all graded fields. It
-sends Night 0 seq 4 before seq 3 and logs the latency of every delivery.
+The suite includes Night 0 and tests its out-of-order delivery over the application’s HTTP interface. To replay the same fixture against a running service, set the base URL in the test client’s shell. The replay checks statuses, graded response fields, and request latency.
 
 ```bash
 NIGHT_WATCH_BASE_URL=https://your-assigned-host python -m pytest \
-    tests/integration/test_night_0.py -o log_cli=true --log-cli-level=INFO
+  tests/integration/test_night_0.py -o log_cli=true --log-cli-level=INFO
 ```
 
-Release `2017785` passed 300 tests. An HTTP run against its production image
-passed Night 0 and two concurrent 30-request debit bursts. Peak burst
-latency was 0.297 s. The intentional missing-sequence wait took 1.544 s.
-A three-rule English update completed in 0.110 s during that run. These
-are local measurements.
+## Deploy on Poridhi
 
-## Assumptions and credits
+In the assigned Poridhi environment, deploy the **verified full commit SHA** from the release handoff. Use the SHA even if `main` advances. From a fresh clone, build and run that exact revision.
 
-- Each process keeps its sessions in memory. Restarts lose active sessions
-  and their cached replies.
-- Rule severity and reason deduplication are team assumptions. The parser
-  has representative English coverage and untested paraphrases can fail.
-  See [Open Questions](docs/OPEN_QUESTIONS.md) and the
-  [compiler handoff](app/compiler/HANDOFF.md).
-- The Night Watch team developed the service with assistance from OpenAI
-  Codex and Anthropic Claude Opus 5.5. The runtime calls no AI model.
-- Runtime dependencies include Python, FastAPI, Uvicorn, and Pydantic.
-  HTTPX, pytest, and pytest-asyncio support verification. The organisers
-  supplied the problem statement, rule language, and Night 0 fixture.
+```bash
+read -r -p 'Verified release commit SHA: ' release_sha
+git switch --detach "$release_sha"
+docker build --label "org.opencontainers.image.revision=$release_sha" \
+  -t "night-watch:$release_sha" .
+docker run -d --name night-watch --restart unless-stopped \
+  -p 8000:8000 "night-watch:$release_sha"
+curl -fsS http://127.0.0.1:8000/health
+```
 
-## Before you write any code
+Route public HTTPS to container port `8000` with an ingress timeout of at least eight seconds. Keep one worker and one replica, disable automatic redeploys, and keep the instance running through the evaluation window. Run the live Night 0 replay against the public endpoint before submission.
 
-Read, in this order:
+## Team and credits
 
-1. `AGENTS.md` -- the rules every agent follows.
-2. `docs/specifications/` -- the official documents. They are the source of
-   truth; nothing in this repository overrides them.
-3. `docs/CONTRACTS.md` -- the interfaces you must code against.
-4. `docs/TEAM_RULES.md` -- file ownership and synchronization.
+| Git author | Main contribution |
+| --- | --- |
+| `MashuzoTadamake` | Gateway, shared contracts, and integration |
+| `ok12ok3ok` | English rule compiler |
+| `ishtiaqur` | Feature engine and shared test fixture |
+| `sanbisensei` | Banking engine and rule evaluator |
 
-## The official documents
+The Git history also records the foundation, workflow, and integration contributions.
 
-`docs/specifications/` holds the three files the organisers released,
-unmodified:
+**AI coding assistance:** OpenAI Codex assisted development and integration. Commit trailers also credit Claude Opus 5.5 and Opus 4.8. Exact details of any additional tools or model versions used by teammates are unconfirmed.
 
-* `Night_Watch_Problem_Statement.pdf` -- the API contract, the bank
-  mechanics, the scoring.
-* `Night_Watch_Rule_Language.pdf` -- the rule language, the keyword table.
-* `Night_Watch_Night_0.json` -- one practice night with the exact expected
-  response to every delivery.
+**Dependencies and resources:** [Python](https://www.python.org/), [FastAPI](https://fastapi.tiangolo.com/), [Pydantic](https://docs.pydantic.dev/), [Uvicorn](https://www.uvicorn.org/), and [python-dotenv](https://pypi.org/project/python-dotenv/) are installed by the image. [pytest](https://docs.pytest.org/), [pytest-asyncio](https://pytest-asyncio.readthedocs.io/), and [HTTPX](https://www.python-httpx.org/) support testing. The hackathon organisers supplied the [problem statement, rule language, and Night 0 fixture](docs/specifications/).
 
-Night 0 is **not** the test set. It shows the format and the conventions; the
-hidden nights use other accounts, rulesets and thresholds.
+## Assumptions and limitations
+
+- Multiple matches use `DECLINE > HOLD > APPROVE` and deduplicate reason codes in evaluation order. The team adopted this interpretation because the specification leaves aggregation open. See [Q1–Q3](docs/OPEN_QUESTIONS.md).
+- The deterministic compiler supports documented forms. Untested paraphrases can fail with HTTP 422 `COMPILATION_FAILED`.
+- Restarts lose in-memory balances, holds, and cached responses. Use a single worker and replica throughout evaluation.

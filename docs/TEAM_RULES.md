@@ -53,9 +53,16 @@ changes for your task. Before pushing, fetch again and merge any incoming
 with the affected owners and preserve their work. Run the whole suite on
 the synchronized result, then push normally to `main`.
 
+```bash
+git fetch origin
+git merge --no-edit origin/main
+python -m pytest
+git push origin main
+```
+
 If GitHub rejects a push because `main` advanced, fetch, integrate the
 incoming changes, and verify the new result before retrying. Never
-force-push. The [GitHub workflow](TEAM_GITHUB_WORKFLOW.md) has the commands.
+force-push.
 
 ---
 
