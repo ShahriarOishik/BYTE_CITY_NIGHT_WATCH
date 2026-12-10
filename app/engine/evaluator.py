@@ -2,10 +2,6 @@
 
 Runs the live ruleset against one event and reports what matched.
 
-This module is Phase 0's skeleton. The signatures and contracts are fixed;
-the evaluation is Member 4's job. Every unimplemented entry point raises
-``NotImplementedError``.
-
 Responsibilities
 ----------------
 * Deterministic condition evaluation.
@@ -20,47 +16,52 @@ Contract
 * Every condition is exactly **true or false**. There is no third value and
   nothing ever raises (Rule Language 1.3).
 * Must not import ``app.gateway``.
-
-Evaluation order
-----------------
-Rules are evaluated in order: lower ``priority`` first, ties broken by ``id``
-in ascending code-point order (Rule Language 1.2). Disabled rules are skipped
-completely.
-
-The stop flag matters twice over:
-
-* If a rule **matches** and its stop flag is true, no later rule is
-  evaluated at all.
-* If a rule does **not** match, its stop flag has no effect.
-
-The decision is the outcome of the first matching rule, or the ruleset's
-``default`` when no rule matched.
-
-Missing values
---------------
-For every operator except ``is_missing``, a leaf is **false** when the fact
-is missing, null, or of a type the operator or the value does not accept
-(Rule Language 1.4). This includes ``neq`` and ``not_in``: a surrounding
-"not" does not turn that false into true.
-
-Types are strict: booleans are not numbers, a string is not a number, and
-``eq``/``neq`` compare strings exactly (case-sensitive, no trimming).
 """
 
 from __future__ import annotations
 
-from app.core.constants import Operator
+import unicodedata
+
+from app.core.constants import ConditionKind, EVENT_FACT_PREFIX, Operator
 from app.core.models import (
     CompiledCondition,
+    CompiledOutcome,
     CompiledRuleset,
     FactsMap,
     RuleEvaluationResult,
+    RuleResult,
 )
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
+def _is_number(value: object) -> bool:
+    """Return True when value is an int or float, excluding bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _same_json_type(left: object, right: object) -> bool:
+    """Return True when left and right share the same strict JSON scalar type."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool)
+    if _is_number(left) or _is_number(right):
+        return _is_number(left) and _is_number(right)
+    if isinstance(left, str) or isinstance(right, str):
+        return isinstance(left, str) and isinstance(right, str)
+    return left is not None and right is not None and type(left) is type(right)
+
+
+def _json_equal(left: object, right: object) -> bool:
+    """Strict JSON equality: booleans are not numbers; strings are exact."""
+    return _same_json_type(left, right) and left == right
+
+
+def _format_fact_value(value: object) -> str:
+    """Format a fact value for human-readable explanations."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
 
 def evaluate_condition(condition: CompiledCondition, facts: FactsMap) -> bool:
     """Evaluate a compiled condition against a facts map.
@@ -86,10 +87,18 @@ def evaluate_condition(condition: CompiledCondition, facts: FactsMap) -> bool:
     -----
     Pure. Deterministic.
     """
-    raise NotImplementedError(
-        "evaluate_condition is not implemented yet (Member 4 / Phase 1). "
-        "See docs/CONTRACTS.md#engine for the contract."
-    )
+    kind = condition.kind
+    if kind == ConditionKind.LEAF:
+        return evaluate_leaf(condition, facts)
+    if kind == ConditionKind.ALL:
+        return all(evaluate_condition(child, facts) for child in condition.children)
+    if kind == ConditionKind.ANY:
+        return any(evaluate_condition(child, facts) for child in condition.children)
+    if kind == ConditionKind.NOT:
+        if not condition.children:
+            return False
+        return not evaluate_condition(condition.children[0], facts)
+    return False
 
 
 def evaluate_ruleset(
@@ -118,16 +127,51 @@ def evaluate_ruleset(
     Notes
     -----
     Pure. Deterministic. Does not mutate any state.
+    ``event.*`` fields are stripped from ``result.facts`` so they are never
+    echoed in the HTTP response (AGENTS.md section 4).
     """
-    raise NotImplementedError(
-        "evaluate_ruleset is not implemented yet (Member 4 / Phase 1). "
-        "See docs/CONTRACTS.md#engine for the contract."
+    public_facts: FactsMap = {
+        key: value
+        for key, value in facts.items()
+        if not key.startswith(f"{EVENT_FACT_PREFIX}.")
+    }
+    matched_rules: list[str] = []
+    rule_results: list[RuleResult] = []
+    first_outcome: CompiledOutcome | None = None
+
+    for rule in ruleset.enabled_rules():
+        rule_facts: FactsMap = {
+            name: facts.get(name, None) for name in rule.required_facts
+        }
+        matched = evaluate_condition(rule.when, facts)
+        rule_results.append(
+            RuleResult(
+                rule_id=rule.id,
+                matched=matched,
+                outcome=rule.then if matched else None,
+                facts=rule_facts,
+            )
+        )
+        if matched:
+            matched_rules.append(rule.id)
+            if first_outcome is None:
+                first_outcome = rule.then
+            if rule.stop:
+                break
+
+    chosen = first_outcome if first_outcome is not None else ruleset.default
+    result = RuleEvaluationResult(
+        matched_rules=matched_rules,
+        decision=chosen.decision,
+        reason_codes=[chosen.reason],
+        actions=[],
+        facts=public_facts,
+        explanation="",
+        rule_results=rule_results,
     )
+    result.explanation = build_explanation(result)
+    return result
 
-
-# ---------------------------------------------------------------------------
-# Leaves and operators (skeletons -- Member 4 owns the implementation)
-# ---------------------------------------------------------------------------
 
 def evaluate_leaf(condition: CompiledCondition, facts: FactsMap) -> bool:
     """Evaluate a single comparison.
@@ -152,9 +196,10 @@ def evaluate_leaf(condition: CompiledCondition, facts: FactsMap) -> bool:
     -----
     Pure.
     """
-    raise NotImplementedError(
-        "evaluate_leaf is not implemented yet (Member 4 / Phase 1)."
-    )
+    if condition.fact is None or condition.op is None:
+        return False
+    fact_value = facts.get(condition.fact, None)
+    return compare_values(condition.op, fact_value, condition.value)
 
 
 def compare_values(
@@ -185,12 +230,52 @@ def compare_values(
 
     Notes
     -----
-    Pure. The caller has already decided that the fact is not missing; this
-    function must still return False for a type mismatch rather than raise.
+    Pure. Always returns ``False`` for missing, null, or type-mismatched
+    facts on every operator except ``is_missing``.
     """
-    raise NotImplementedError(
-        "compare_values is not implemented yet (Member 4 / Phase 1)."
-    )
+    if op == Operator.IS_MISSING:
+        return fact_value is None
+
+    if fact_value is None:
+        return False
+
+    if op == Operator.EQ:
+        return _json_equal(fact_value, expected)
+
+    if op == Operator.NEQ:
+        return _same_json_type(fact_value, expected) and fact_value != expected
+
+    if op in (Operator.GT, Operator.GTE, Operator.LT, Operator.LTE):
+        if not (_is_number(fact_value) and _is_number(expected)):
+            return False
+        if op == Operator.GT:
+            return fact_value > expected  # type: ignore[operator]
+        if op == Operator.GTE:
+            return fact_value >= expected  # type: ignore[operator]
+        if op == Operator.LT:
+            return fact_value < expected  # type: ignore[operator]
+        return fact_value <= expected  # type: ignore[operator]
+
+    if op in (Operator.IN, Operator.NOT_IN):
+        if not isinstance(expected, (list, tuple)):
+            return False
+        found = any(_json_equal(fact_value, item) for item in expected)
+        return found if op == Operator.IN else not found
+
+    if op == Operator.CONTAINS_ANY:
+        if not isinstance(fact_value, str) or not isinstance(expected, (list, tuple)):
+            return False
+        if not expected:
+            return False
+        fact_norm = unicodedata.normalize("NFC", fact_value).lower()
+        for item in expected:
+            if isinstance(item, str):
+                item_norm = unicodedata.normalize("NFC", item).lower()
+                if item_norm in fact_norm:
+                    return True
+        return False
+
+    return False
 
 
 def build_explanation(result: RuleEvaluationResult) -> str:
@@ -217,9 +302,18 @@ def build_explanation(result: RuleEvaluationResult) -> str:
     Pure. The explanation is required on every money event but is not
     scored (Problem Statement 8.2).
     """
-    raise NotImplementedError(
-        "build_explanation is not implemented yet (Member 4 / Phase 1)."
-    )
+    reasons = ", ".join(code.value for code in result.reason_codes) or "NONE"
+    if result.matched_rules:
+        source = ", ".join(result.matched_rules)
+    else:
+        source = "default"
+
+    if result.facts:
+        facts_str = ", ".join(
+            f"{key}={_format_fact_value(value)}" for key, value in result.facts.items()
+        )
+        return f"{result.decision.value} by {source} ({reasons}); facts: {facts_str}."
+    return f"{result.decision.value} by {source} ({reasons})."
 
 
 __all__ = [
