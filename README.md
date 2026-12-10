@@ -41,10 +41,20 @@ AGENTS.md           the rules every coding agent follows
 
 ## Running it
 
+Python 3.14.
+
 ```bash
-python -m venv .venv && source .venv/bin/activate
+python3.14 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+On Windows (PowerShell):
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000 --workers 1
 ```
 
 Then:

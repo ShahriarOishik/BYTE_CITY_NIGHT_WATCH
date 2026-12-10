@@ -3,15 +3,18 @@
 # Pinned to exact versions so that all four developers and the deployed
 # container run the same code. Upgrade deliberately, never casually.
 #
+# Python 3.14 (the Dockerfile uses python:3.14-slim). The pins are versions
+# with ready-made wheels for 3.14, so nothing has to be compiled.
+#
 # Keep this list short. The service needs a web framework, validation and a
 # test client. No database, no ORM, no message queue, no frontend.
 
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-pydantic==2.10.4
-python-dotenv==1.0.1
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+python-dotenv==1.2.4
 
 # --- test only ---
-pytest==8.3.4
-pytest-asyncio==0.25.0
-httpx==0.28.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
+httpx==0.29.0

@@ -150,7 +150,7 @@ a *missing* or *renamed* field fails a check.
 
 ## 5. Coding conventions
 
-**Python 3.12.** Type annotations on every function, including the return
+**Python 3.14.** Type annotations on every function, including the return
 type. Docstrings on every public function, with the input, the output, the
 exceptions and the state-mutation rules.
 

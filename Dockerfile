@@ -7,7 +7,7 @@
 #   docker build -t night-watch .
 #   docker run -p 8000:8000 --env-file .env night-watch
 
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
