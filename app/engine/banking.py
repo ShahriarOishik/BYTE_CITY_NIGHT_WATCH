@@ -4,10 +4,6 @@
 This module owns every mutation of banking state: balances, holds, freezes
 and confirmed fraud counterparties.
 
-This file is Phase 0's skeleton. The signatures and contracts are fixed; the
-mechanics are Member 4's job. Every unimplemented entry point raises
-``NotImplementedError``.
-
 Responsibilities
 ----------------
 * The banking decision pipeline (Problem Statement 10.2).
@@ -26,86 +22,90 @@ Contract
 * The gateway is the sole owner of event sequencing, response caching and
   committing events to history.
 * Must not import ``app.gateway``.
-
-Money in, money out
--------------------
-Only ``SALARY_CREDIT`` and ``REMITTANCE_IN`` bring money into an account.
-Every other event type that carries an amount takes money out; those are the
-money-out events. Money events are both kinds together.
-
-The **available balance** is what is left after every approved debit, every
-reserved hold and every credit so far.
-
-* ``APPROVE`` on a money-out event debits the amount.
-* ``HOLD`` **reserves** the amount, which lowers the available balance until
-  an analyst decides.
-* ``DECLINE`` changes nothing.
-* Money coming in is always credited, even into a frozen account.
-* An approved ``INTERNAL`` transfer credits the receiving ``A-`` account
-  immediately. A held one credits it only if an analyst later says LEGIT.
-
-The decision pipeline
----------------------
-Every valid, new money event goes through these steps in this order. The
-first step that produces a response ends the pipeline, except that steps 5-7
-always follow step 4.
-
-1. **Money coming in.** Credit the amount; answer ``APPROVE`` with
-   ``["NONE"]``. No rules.
-2. **Frozen account.** ``account_id`` is frozen: answer ``DECLINE`` with
-   ``["ACCOUNT_FROZEN"]``.
-3. **Funds.** The available balance is lower than the amount: answer
-   ``DECLINE`` with ``["INSUFFICIENT_FUNDS"]``.
-4. **Rule engine.** Evaluate the live ruleset.
-5. **Hold capacity.** The decision is HOLD but this hour's capacity is used
-   up: the decision becomes ``APPROVE`` and the reason codes become
-   ``["HOLD_CAPACITY_EXCEEDED"]``. ``matched_rules`` does not change.
-6. **Freeze.** The final decision is DECLINE and a matching DECLINE rule has
-   ``freeze: true``: the account is frozen and the response carries
-   ``[{"type": "FREEZE", "account_id": "<account_id>"}]``.
-7. **Apply and store.** Apply the money effect, set ``balance_after`` and
-   store the response under its ``seq``.
-
-Responses from steps 2 and 3 have ``matched_rules: []`` and ``actions: []``
-and are stored like any other response. Non-money events skip all of these
-steps.
-
-Hold capacity
--------------
-The analysts take at most ``hold_capacity_per_hour`` holds in each hour, by
-the Dhaka clock, in which the held events happened. Only **final** HOLDs use
-capacity; a HOLD turned into an APPROVE at step 5 does not. Capacity never
-comes back during that hour, not even when an analyst resolves a hold.
-
-Analyst verdicts
-----------------
-An ``ANALYST_VERDICT`` names an earlier event by ``ref_seq``.
-
-* If the stored decision for that event was ``HOLD`` and the hold is still
-  open: ``FRAUD`` returns the reserved amount to the sender (released);
-  ``LEGIT`` turns the reservation into a final debit (captured), and on an
-  INTERNAL transfer credits the receiving account.
-* In every other case the verdict has **no money effect**.
-* A ``FRAUD`` verdict on a ``TRANSFER`` also tells the bank that its payee
-  is a fraudster, whatever the decision on that transfer was. From then on
-  ``counterparty.confirmed_fraud`` is true for every transfer to that payee.
-  A repeated verdict changes nothing more.
-
-Freeze
-------
-Every later money-out event from a frozen account is declined at step 2.
-Money coming in is not affected. A freeze lasts for the rest of the night
-and cannot be undone.
 """
 
 from __future__ import annotations
 
-from app.core.models import Event, HTTPResult, SessionState
+from datetime import datetime, timedelta, timezone
+
+from app.core.constants import (
+    ACTION_TYPE_FREEZE,
+    DEFAULT_HOLD_CAPACITY_PER_HOUR,
+    Decision,
+    EventType,
+    MONEY_IN_EVENT_TYPES,
+    Rail,
+    ReasonCode,
+    Verdict,
+)
+from app.core.exceptions import UnknownAccountError
+from app.core.models import (
+    AccountState,
+    Event,
+    HTTPResult,
+    HoldRecord,
+    RuleEvaluationResult,
+    SessionState,
+)
+from app.engine.evaluator import evaluate_ruleset
+from app.features.features import compute_facts
+
+_DHAKA_TZ = timezone(timedelta(hours=6))
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
+def _dhaka_hour(ts: datetime) -> int:
+    """Return the Dhaka clock hour (0-23) for an event timestamp."""
+    if ts.tzinfo is not None:
+        return ts.astimezone(_DHAKA_TZ).hour
+    return ts.hour
+
+
+def _require_account(state: SessionState, account_id: str | None) -> AccountState:
+    """Look up an account in session state or raise UnknownAccountError."""
+    if account_id is None:
+        raise UnknownAccountError("Missing account_id", account_id="")
+    account = state.account(account_id)
+    if account is None:
+        raise UnknownAccountError(
+            f"Unknown account: {account_id}",
+            account_id=account_id,
+        )
+    return account
+
+
+def _evaluate_rules_for_event(
+    event: Event,
+    state: SessionState,
+) -> RuleEvaluationResult:
+    """Compute required facts and evaluate the live ruleset for an event."""
+    if state.ruleset is None:
+        return RuleEvaluationResult(
+            matched_rules=[],
+            decision=Decision.APPROVE,
+            reason_codes=[ReasonCode.NONE],
+            actions=[],
+            facts={},
+            explanation="APPROVE by default (NONE).",
+            rule_results=[],
+        )
+
+    facts = compute_facts(event, state, state.ruleset.required_facts)
+    result = evaluate_ruleset(state.ruleset, facts)
+
+    if result.decision == Decision.DECLINE and event.account_id is not None:
+        should_freeze = any(
+            rr.matched
+            and rr.outcome is not None
+            and rr.outcome.decision == Decision.DECLINE
+            and rr.outcome.freeze
+            for rr in result.rule_results
+        )
+        if should_freeze:
+            result.actions = [
+                {"type": ACTION_TYPE_FREEZE, "account_id": event.account_id}
+            ]
+    return result
+
 
 def decide(event: Event, state: SessionState) -> HTTPResult:
     """Run the decision pipeline for a money event and apply it.
@@ -128,15 +128,73 @@ def decide(event: Event, state: SessionState) -> HTTPResult:
     Raises
     ------
     UnknownAccountError
-        When the event's account is not in the session's accounts.
+        When the event's account (or ``INTERNAL`` transfer counterparty) is
+        not in the session's accounts.
 
     Notes
     -----
     The gateway stores the returned response under its ``seq``.
     """
-    raise NotImplementedError(
-        "decide is not implemented yet (Member 4 / Phase 1). "
-        "See docs/CONTRACTS.md#engine for the contract."
+    _require_account(state, event.account_id)
+    if (
+        event.type == EventType.TRANSFER
+        and event.rail == Rail.INTERNAL
+        and event.counterparty is not None
+    ):
+        _require_account(state, event.counterparty.account_id)
+
+    # Step 1: Money coming in.
+    money_in_result = step_money_in(event, state)
+    if money_in_result is not None:
+        return money_in_result
+
+    # Step 2: Frozen account.
+    frozen_result = step_frozen_account(event, state)
+    if frozen_result is not None:
+        return frozen_result
+
+    # Step 3: Insufficient funds.
+    funds_result = step_insufficient_funds(event, state)
+    if funds_result is not None:
+        return funds_result
+
+    # Step 4: Rule engine.
+    eval_result = _evaluate_rules_for_event(event, state)
+    decision_str = eval_result.decision.value
+    reason_strs = [code.value for code in eval_result.reason_codes]
+    actions = list(eval_result.actions)
+    facts = dict(eval_result.facts)
+
+    # Step 5: Hold capacity.
+    decision_str, reason_strs = step_hold_capacity(
+        event,
+        state,
+        decision_str,
+        reason_strs,
+    )
+
+    # Step 6: Freeze.
+    actions = step_freeze(event, state, decision_str, actions)
+
+    # Step 7: Apply and store.
+    balance_after = step_apply_and_store(event, state, decision_str)
+
+    explanation = eval_result.explanation
+    if reason_strs == [ReasonCode.HOLD_CAPACITY_EXCEEDED.value]:
+        explanation = (
+            f"APPROVE by hold capacity override ({ReasonCode.HOLD_CAPACITY_EXCEEDED.value})."
+        )
+
+    return HTTPResult.ok(
+        {
+            "decision": decision_str,
+            "reason_codes": reason_strs,
+            "matched_rules": list(eval_result.matched_rules),
+            "actions": actions,
+            "balance_after": balance_after,
+            "facts": facts,
+            "explanation": explanation,
+        }
     )
 
 
@@ -165,14 +223,42 @@ def apply_verdict(event: Event, state: SessionState) -> HTTPResult:
     A ``FRAUD`` verdict on a ``TRANSFER`` also marks the payee as a
     confirmed fraudster for the rest of the night.
     """
-    raise NotImplementedError(
-        "apply_verdict is not implemented yet (Member 4 / Phase 1). "
-        "See docs/CONTRACTS.md#engine for the contract."
+    ref_seq = event.ref_seq
+    verdict = event.verdict
+
+    if ref_seq is not None and verdict is not None:
+        hold = state.holds.get(ref_seq)
+        if hold is not None and hold.open:
+            if verdict == Verdict.FRAUD:
+                release_hold(state, ref_seq)
+            elif verdict == Verdict.LEGIT:
+                capture_hold(state, ref_seq)
+
+        if verdict == Verdict.FRAUD:
+            for entry in state.history:
+                if entry.seq == ref_seq:
+                    if (
+                        entry.type == EventType.TRANSFER
+                        and entry.counterparty_account_id is not None
+                    ):
+                        confirm_fraud_counterparty(
+                            state,
+                            entry.counterparty_account_id,
+                        )
+                    break
+
+    return HTTPResult.ok(
+        {
+            "decision": Decision.ACK.value,
+            "reason_codes": [ReasonCode.NONE.value],
+            "matched_rules": [],
+            "actions": [],
+        }
     )
 
 
 # ---------------------------------------------------------------------------
-# Pipeline steps (skeletons -- Member 4 owns the implementation)
+# Pipeline steps
 # ---------------------------------------------------------------------------
 
 def step_money_in(event: Event, state: SessionState) -> HTTPResult | None:
@@ -200,8 +286,20 @@ def step_money_in(event: Event, state: SessionState) -> HTTPResult | None:
     -----
     Money is always credited, even into a frozen account.
     """
-    raise NotImplementedError(
-        "step_money_in is not implemented yet (Member 4 / Phase 1)."
+    if event.type not in MONEY_IN_EVENT_TYPES:
+        return None
+    amount = event.amount or 0
+    balance_after = credit_account(state, event.account_id or "", amount)
+    return HTTPResult.ok(
+        {
+            "decision": Decision.APPROVE.value,
+            "reason_codes": [ReasonCode.NONE.value],
+            "matched_rules": [],
+            "actions": [],
+            "balance_after": balance_after,
+            "facts": {},
+            "explanation": f"APPROVE money-in {event.type.value} ({ReasonCode.NONE.value}).",
+        }
     )
 
 
@@ -223,14 +321,26 @@ def step_frozen_account(event: Event, state: SessionState) -> HTTPResult | None:
 
     Raises
     ------
-    Nothing.
+    UnknownAccountError
+        When the event's account is not in the session's accounts.
 
     Notes
     -----
     The response has ``matched_rules: []`` and ``actions: []``.
     """
-    raise NotImplementedError(
-        "step_frozen_account is not implemented yet (Member 4 / Phase 1)."
+    account = _require_account(state, event.account_id)
+    if not (account.frozen or state.is_frozen(account.account_id)):
+        return None
+    return HTTPResult.ok(
+        {
+            "decision": Decision.DECLINE.value,
+            "reason_codes": [ReasonCode.ACCOUNT_FROZEN.value],
+            "matched_rules": [],
+            "actions": [],
+            "balance_after": account.balance,
+            "facts": {},
+            "explanation": f"DECLINE ({ReasonCode.ACCOUNT_FROZEN.value}).",
+        }
     )
 
 
@@ -252,15 +362,28 @@ def step_insufficient_funds(event: Event, state: SessionState) -> HTTPResult | N
 
     Raises
     ------
-    Nothing.
+    UnknownAccountError
+        When the event's account is not in the session's accounts.
 
     Notes
     -----
     The available balance is what is left after every approved debit, every
     reserved hold and every credit so far.
     """
-    raise NotImplementedError(
-        "step_insufficient_funds is not implemented yet (Member 4 / Phase 1)."
+    account = _require_account(state, event.account_id)
+    amount = event.amount or 0
+    if account.balance >= amount:
+        return None
+    return HTTPResult.ok(
+        {
+            "decision": Decision.DECLINE.value,
+            "reason_codes": [ReasonCode.INSUFFICIENT_FUNDS.value],
+            "matched_rules": [],
+            "actions": [],
+            "balance_after": account.balance,
+            "facts": {},
+            "explanation": f"DECLINE ({ReasonCode.INSUFFICIENT_FUNDS.value}).",
+        }
     )
 
 
@@ -289,13 +412,15 @@ def step_rule_engine(
 
     Notes
     -----
-    This calls the feature engine for the facts the enabled rules read, then
-    the evaluator. The facts map must contain every fact read by an enabled
-    rule, with ``None`` for a missing value, and must not echo ``event.*``
-    fields.
+    Calls ``compute_facts`` for the facts the enabled rules read, then
+    ``evaluate_ruleset``. ``event.*`` fields are excluded from ``facts``.
     """
-    raise NotImplementedError(
-        "step_rule_engine is not implemented yet (Member 4 / Phase 1)."
+    result = _evaluate_rules_for_event(event, state)
+    return (
+        result.decision.value,
+        [code.value for code in result.reason_codes],
+        list(result.actions),
+        dict(result.facts),
     )
 
 
@@ -333,9 +458,19 @@ def step_hold_capacity(
     The hour is the Dhaka clock hour in which the held event happened. Only
     final HOLDs use capacity; a HOLD turned into an APPROVE here does not.
     """
-    raise NotImplementedError(
-        "step_hold_capacity is not implemented yet (Member 4 / Phase 1)."
+    if decision != Decision.HOLD.value:
+        return decision, reason_codes
+
+    hour = _dhaka_hour(event.ts)
+    used = state.hold_capacity_used.get(hour, 0)
+    capacity = (
+        state.config.hold_capacity_per_hour
+        if state.config is not None
+        else DEFAULT_HOLD_CAPACITY_PER_HOUR
     )
+    if used >= capacity:
+        return Decision.APPROVE.value, [ReasonCode.HOLD_CAPACITY_EXCEEDED.value]
+    return decision, reason_codes
 
 
 def step_freeze(
@@ -360,20 +495,28 @@ def step_freeze(
     Returns
     -------
     list[dict]
-        The actions, with the ``FREEZE`` action appended when it applies.
+        The actions, with the ``FREEZE`` action preserved when it applies,
+        or empty if the final decision is not ``DECLINE``.
 
     Raises
     ------
-    Nothing.
+    UnknownAccountError
+        When freezing an unknown account.
 
     Notes
     -----
     The action is ``{"type": "FREEZE", "account_id": "<account_id>"}``. A
     freeze lasts for the rest of the night and cannot be undone.
     """
-    raise NotImplementedError(
-        "step_freeze is not implemented yet (Member 4 / Phase 1)."
-    )
+    if decision != Decision.DECLINE.value:
+        return []
+
+    has_freeze = any(action.get("type") == ACTION_TYPE_FREEZE for action in actions)
+    if not has_freeze or event.account_id is None:
+        return list(actions)
+
+    freeze_account(state, event.account_id)
+    return [{"type": ACTION_TYPE_FREEZE, "account_id": event.account_id}]
 
 
 def step_apply_and_store(
@@ -399,20 +542,37 @@ def step_apply_and_store(
 
     Raises
     ------
-    Nothing.
+    UnknownAccountError
+        When the event's account is unknown.
 
     Notes
     -----
-    ``APPROVE`` debits the amount, ``HOLD`` reserves it, ``DECLINE``
+    ``APPROVE`` debits the amount (and credits receiver on ``INTERNAL``),
+    ``HOLD`` consumes capacity and reserves the amount, ``DECLINE``
     changes nothing.
     """
-    raise NotImplementedError(
-        "step_apply_and_store is not implemented yet (Member 4 / Phase 1)."
-    )
+    account = _require_account(state, event.account_id)
+    amount = event.amount or 0
+
+    if decision == Decision.APPROVE.value:
+        balance_after = debit_account(state, account.account_id, amount)
+        if (
+            event.type == EventType.TRANSFER
+            and event.rail == Rail.INTERNAL
+            and event.counterparty is not None
+        ):
+            credit_account(state, event.counterparty.account_id, amount)
+        return balance_after
+
+    if decision == Decision.HOLD.value:
+        use_hold_capacity(state, event)
+        return reserve_hold(state, event, amount)
+
+    return account.balance
 
 
 # ---------------------------------------------------------------------------
-# Ledger, holds and freezes (skeletons -- Member 4 owns the implementation)
+# Ledger, holds and freezes
 # ---------------------------------------------------------------------------
 
 def credit_account(state: SessionState, account_id: str, amount: int) -> int:
@@ -441,9 +601,9 @@ def credit_account(state: SessionState, account_id: str, amount: int) -> int:
     -----
     Money always comes in, even into a frozen account.
     """
-    raise NotImplementedError(
-        "credit_account is not implemented yet (Member 4 / Phase 1)."
-    )
+    account = _require_account(state, account_id)
+    account.balance += amount
+    return account.balance
 
 
 def debit_account(state: SessionState, account_id: str, amount: int) -> int:
@@ -472,9 +632,9 @@ def debit_account(state: SessionState, account_id: str, amount: int) -> int:
     -----
     Only called for an approved money-out event, after the funds check.
     """
-    raise NotImplementedError(
-        "debit_account is not implemented yet (Member 4 / Phase 1)."
-    )
+    account = _require_account(state, account_id)
+    account.balance -= amount
+    return account.balance
 
 
 def reserve_hold(
@@ -508,9 +668,28 @@ def reserve_hold(
     A hold reserves the amount: the available balance drops immediately and
     stays dropped until an analyst decides.
     """
-    raise NotImplementedError(
-        "reserve_hold is not implemented yet (Member 4 / Phase 1)."
+    account = _require_account(state, event.account_id)
+    account.balance -= amount
+
+    receiver_id: str | None = None
+    if (
+        event.type == EventType.TRANSFER
+        and event.rail == Rail.INTERNAL
+        and event.counterparty is not None
+    ):
+        receiver_id = event.counterparty.account_id
+
+    state.holds[event.seq] = HoldRecord(
+        seq=event.seq,
+        account_id=account.account_id,
+        amount=amount,
+        verdict=None,
+        open=True,
+        created_ts=event.ts,
+        hour=_dhaka_hour(event.ts),
+        counterparty_account_id=receiver_id,
     )
+    return account.balance
 
 
 def release_hold(state: SessionState, hold_seq: int) -> int:
@@ -537,9 +716,16 @@ def release_hold(state: SessionState, hold_seq: int) -> int:
     This is what a ``FRAUD`` verdict does. On an INTERNAL transfer nothing
     is credited to the receiver.
     """
-    raise NotImplementedError(
-        "release_hold is not implemented yet (Member 4 / Phase 1)."
-    )
+    hold = state.holds.get(hold_seq)
+    if hold is None or not hold.open:
+        if hold is not None:
+            account = state.account(hold.account_id)
+            return account.balance if account is not None else 0
+        return 0
+
+    hold.open = False
+    hold.verdict = Verdict.FRAUD
+    return credit_account(state, hold.account_id, hold.amount)
 
 
 def capture_hold(state: SessionState, hold_seq: int) -> int:
@@ -566,9 +752,18 @@ def capture_hold(state: SessionState, hold_seq: int) -> int:
     This is what a ``LEGIT`` verdict does. The amount stays spent. On an
     INTERNAL transfer the receiving account is credited immediately.
     """
-    raise NotImplementedError(
-        "capture_hold is not implemented yet (Member 4 / Phase 1)."
-    )
+    hold = state.holds.get(hold_seq)
+    if hold is None:
+        return 0
+    account = state.account(hold.account_id)
+    if not hold.open:
+        return account.balance if account is not None else 0
+
+    hold.open = False
+    hold.verdict = Verdict.LEGIT
+    if hold.counterparty_account_id is not None:
+        credit_account(state, hold.counterparty_account_id, hold.amount)
+    return account.balance if account is not None else 0
 
 
 def freeze_account(state: SessionState, account_id: str) -> None:
@@ -592,11 +787,11 @@ def freeze_account(state: SessionState, account_id: str) -> None:
 
     Notes
     -----
-    A freeze cannot be undone. Money coming in is still affected.
+    A freeze cannot be undone. Money coming in is not affected.
     """
-    raise NotImplementedError(
-        "freeze_account is not implemented yet (Member 4 / Phase 1)."
-    )
+    account = _require_account(state, account_id)
+    account.frozen = True
+    state.frozen_accounts.add(account_id)
 
 
 def use_hold_capacity(state: SessionState, event: Event) -> int:
@@ -623,9 +818,10 @@ def use_hold_capacity(state: SessionState, event: Event) -> int:
     The hour is the Dhaka clock hour of the held event. Capacity never comes
     back during that hour.
     """
-    raise NotImplementedError(
-        "use_hold_capacity is not implemented yet (Member 4 / Phase 1)."
-    )
+    hour = _dhaka_hour(event.ts)
+    used = state.hold_capacity_used.get(hour, 0) + 1
+    state.hold_capacity_used[hour] = used
+    return used
 
 
 def confirm_fraud_counterparty(state: SessionState, account_id: str) -> None:
@@ -652,9 +848,7 @@ def confirm_fraud_counterparty(state: SessionState, account_id: str) -> None:
     ``counterparty.confirmed_fraud`` is true for every transfer to that
     payee.
     """
-    raise NotImplementedError(
-        "confirm_fraud_counterparty is not implemented yet (Member 4 / Phase 1)."
-    )
+    state.confirmed_fraud_counterparties.add(account_id)
 
 
 __all__ = [
