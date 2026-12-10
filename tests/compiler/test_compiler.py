@@ -411,6 +411,23 @@ def test_list_values_do_not_absorb_a_following_condition() -> None:
     ])
 
 
+@pytest.mark.parametrize(("heading", "join", "kind"), [
+    ("all of these", "and", "all"),
+    ("any one of these", "or", "any"),
+])
+def test_long_flat_conditions_preserve_order_and_facts(heading: str, join: str, kind: str) -> None:
+    clauses = [f"the amount is at least {n} Taka" for n in range(1, 551)]
+    body = ", ".join(clauses[:-1]) + f", {join} " + clauses[-1]
+    rule = compile_rule_text(
+        "R-long", f"If {heading}: {body}, approve it with no fraud reason and keep checking the rest.",
+    )
+    assert rule.when.kind == kind
+    assert rule.when.children == [
+        leaf("event.amount", Operator.GTE, n) for n in range(1, 551)
+    ]
+    assert rule.required_facts == {"event.amount"}
+
+
 def test_negation_inside_spoken_list_does_not_absorb_its_next_sibling() -> None:
     condition = parse_condition(
         "all of these: it is not the case that the memo is missing or null, "
@@ -445,6 +462,9 @@ def test_negation_can_cover_an_explicitly_grouped_conjunction() -> None:
     'the amount is 10 and the memo is "verify" or the rail is RTGS',
     'three things: the amount is 10, the rail is RTGS',
     'the amount is at least ten is 42',
+    'the amount is missing true',
+    'the amount is missing or null true',
+    'both the amount is missing or null true and the rail is RTGS',
 ])
 def test_reject_malformed_or_ambiguous_conditions(condition: str) -> None:
     with pytest.raises(CompilationFailedError):

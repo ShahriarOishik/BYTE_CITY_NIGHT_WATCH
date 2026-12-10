@@ -167,7 +167,9 @@ def _leaf(text: str) -> CompiledCondition:
         phrase = predicate[0]
         tail = text[predicate.end():].strip()
         try:
-            if phrase in {"is missing or null", "is missing"} and not tail:
+            if phrase in {"is missing or null", "is missing"}:
+                if tail:
+                    raise _failure("unexpected text after a missing-value comparison")
                 op, value = Operator.IS_MISSING, None
             elif phrase in {"is one of", "is none of"}:
                 op = Operator.IN if phrase == "is one of" else Operator.NOT_IN
@@ -271,9 +273,26 @@ def parse_condition(text: str) -> CompiledCondition:
         except CompilationFailedError as exc:
             error = exc
         join = "and" if kind == "all" else "or"
-        for left, right, token in _separators(_mask(value, groups=True)):
-            if token not in {join, ",", ";", f", {join}", f"; {join}"}:
-                continue
+        separators = [
+            (left, right)
+            for left, right, token in _separators(_mask(value, groups=True))
+            if token in {join, ",", ";", f", {join}", f"; {join}"}
+        ]
+        # Flat leaves do not need recursive searches through shrinking suffixes.
+        if separators:
+            children = []
+            start = 0
+            try:
+                for left, right in separators:
+                    children.append(parse(value[start:left], depth, False))
+                    start = right
+                children.append(parse(value[start:], depth, False))
+            except CompilationFailedError:
+                pass
+            else:
+                if all(child.is_leaf for child in children):
+                    return tuple(children)
+        for left, right in separators:
             try:
                 head = parse(value[:left], depth, False)
                 return (head, *series(value[right:], depth, kind))
